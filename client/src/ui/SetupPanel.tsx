@@ -3,48 +3,34 @@ import Svg, { Path } from 'react-native-svg'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import type { Direction } from '@jikjwau/shared/types'
 import { project } from '@jikjwau/shared/geo'
-import { DESTINATION_MIN_M, DESTINATION_WARN_M, SEAT_DIRECTION } from '@jikjwau/shared/config'
+import { DESTINATION_MIN_M, SEAT_DIRECTION } from '@jikjwau/shared/config'
 import type { Seat } from '@jikjwau/shared/types'
 import { useGame, type Spot } from '../store/game'
 import { playEffect } from '../lib/sound'
-import { Icon, type IconName } from './Icon'
+import { Icon } from './Icon'
+import { PIN_COLOR } from './CenterPin'
 import { DIRECTION_LABEL, formatDistance, rulesLabel, seatColor, seatTint } from './labels'
+import { DISTANCE_COLOR, distanceLevel, roadNote } from './placeNotes'
 import { GameButton } from './GameButton'
 import { BORDER, FONT, INK, LIP } from './theme'
 
-/** 이보다 멀리 떨어진 길로 옮겨지면 알려 준다 */
-const ROAD_NOTE_M = 40
 const BLUE = '#2f6fe0'
-
-/** 고른 곳과 길 사이 안내. 길이 없으면 막는다 */
-function roadNote(spot: Spot | null, kind: 'start' | 'destination') {
-  if (!spot) return null
-  if (spot.road === 'checking') return { text: '근처 길을 확인하는 중…', bad: false }
-  if (spot.road === 'none') return { text: '300m 안에 걸을 수 있는 길이 없어요. 다른 곳을 골라 주세요', bad: true }
-  if (spot.road === 'island') return { text: '걸어서 갈 수 없는 곳이에요 (다리 없는 섬, 제주도 등). 육지를 골라 주세요', bad: true }
-  if (spot.road === 'abroad') return { text: '대한민국 안에서만 할 수 있어요', bad: true }
-  if (typeof spot.road === 'number' && spot.road > ROAD_NOTE_M)
-    return { text: `가장 가까운 길(${formatDistance(spot.road)} 떨어짐)에서 ${kind === 'start' ? '출발해요' : '도착으로 쳐요'}`, bad: false }
-  return null
-}
 
 interface RowProps {
   kind: 'start' | 'destination'
-  icon: IconName
-  label: string
   spot: Spot | null
   placeholder: string
   onPress: () => void
 }
 
-/** 출발지·도착지 한 줄: 왼쪽 그림, 이름표와 장소 이름, 오른쪽 변경/선택 버튼 */
-function PlaceRow({ kind, icon, label, spot, placeholder, onPress }: RowProps) {
+/** 출발·도착 한 칸 (카카오 택시처럼 색 점과 장소 이름). 누르면 그 칸 검색 */
+function PlaceRow({ kind, spot, placeholder, onPress }: RowProps) {
   const note = roadNote(spot, kind)
   return (
-    <Pressable style={[styles.row, spot ? styles.rowSet : styles.rowEmpty, note?.bad && styles.rowBad]} onPress={onPress}>
-      <Icon name={icon} size={44} />
+    <Pressable style={({ pressed }) => [styles.row, pressed && styles.rowPressed, note?.bad && styles.rowBad]} onPress={onPress}>
+      <View style={[styles.dot, { backgroundColor: PIN_COLOR[kind] }]} />
       <View style={styles.rowBody}>
-        <Text style={styles.chip}>{label}</Text>
+        <Text style={styles.chip}>{kind === 'start' ? '출발' : '도착'}</Text>
         <Text style={[styles.place, !spot && styles.placeholder]} numberOfLines={1}>
           {spot?.name ?? placeholder}
         </Text>
@@ -54,7 +40,6 @@ function PlaceRow({ kind, icon, label, spot, placeholder, onPress }: RowProps) {
           </Text>
         )}
       </View>
-      <GameButton label={spot ? '변경' : '선택'} color="blue" size="sm" style={styles.rowButton} onPress={onPress} />
     </Pressable>
   )
 }
@@ -109,7 +94,7 @@ function SeatPicker({ seat, onPick }: { seat: Seat; onPick: (seat: Seat) => void
 
 /** 메뉴에서 고른 규칙으로 출발지·목적지를 정한다. 혼자면 바로 출발, 멀티면 방을 만든다 */
 export function SetupPanel() {
-  const { start, startChosen, destination, plan, busy, error, createRoom, setScreen, setPlaceSheet, setSoloSeat } = useGame()
+  const { start, startChosen, destination, plan, busy, error, createRoom, setScreen, setPlaceSheet, setPinMode, setSoloSeat, swapPlaces } = useGame()
   const insets = useSafeAreaInsets()
   const from = startChosen ? start : null
 
@@ -123,8 +108,11 @@ export function SetupPanel() {
 
   const open = (sheet: 'start' | 'destination') => {
     playEffect('tap')
-    setPlaceSheet(sheet)
+    // 출발지를 아직 안 정했으면 지도 핀으로 (지금 위치에서 시작)
+    if (sheet === 'start' && !from) setPinMode('start')
+    else setPlaceSheet(sheet)
   }
+  const level = straight !== null ? distanceLevel(straight) : null
 
   return (
     // 아래는 홈 바 영역까지 패널 색으로 채우고, 내용은 그 위에 둔다
@@ -143,14 +131,32 @@ export function SetupPanel() {
         )}
       </View>
 
-      <PlaceRow kind="start" icon="flag" label="출발지" spot={from} placeholder="출발할 곳을 골라 주세요" onPress={() => open('start')} />
-      <PlaceRow kind="destination" icon="finish" label="도착지" spot={destination} placeholder="도착할 곳을 골라 주세요" onPress={() => open('destination')} />
-      {straight !== null && (
-        <Text style={[styles.hint, (tooNear || straight > DESTINATION_WARN_M) && styles.warn]}>
-          직선 거리 {formatDistance(straight)}
-          {tooNear && ` · ${DESTINATION_MIN_M}m 이상 떨어진 곳을 골라 주세요`}
-          {straight > DESTINATION_WARN_M && ' · 무작위로 움직이는 게임이라 도착이 매우 어려울 수 있어요'}
+      {/* 출발·도착 두 칸을 한 상자에. 오른쪽 ⇅로 맞바꾼다 */}
+      <View style={styles.route}>
+        <View style={styles.routeRows}>
+          <PlaceRow kind="start" spot={from} placeholder="출발할 곳을 골라 주세요" onPress={() => open('start')} />
+          <View style={styles.routeDivider} />
+          <PlaceRow kind="destination" spot={destination} placeholder="어디로 갈까요?" onPress={() => open('destination')} />
+        </View>
+        <Pressable
+          style={({ pressed }) => [styles.swap, pressed && styles.swapPressed, !(from && destination) && styles.dimmed]}
+          disabled={!(from && destination)}
+          onPress={() => (playEffect('tap'), swapPlaces())}
+          hitSlop={6}
+        >
+          <Text style={styles.swapText}>⇅</Text>
+        </Pressable>
+      </View>
+      {straight !== null && level && (
+        <Text style={[styles.hint, { color: DISTANCE_COLOR[level.tone].fg }]}>
+          직선 거리 {formatDistance(straight)} · {level.label}
+          {(tooNear || level.tone === 'hard') && ` · ${level.detail}`}
         </Text>
+      )}
+      {from && !destination && (
+        <Pressable style={styles.mapPick} onPress={() => (playEffect('tap'), setPinMode('destination'))} hitSlop={6}>
+          <Text style={styles.mapPickText}>지도에서 도착지 고르기 ›</Text>
+        </Pressable>
       )}
 
       {plan?.solo && <SeatPicker seat={plan.seat ?? 'B'} onPick={setSoloSeat} />}
@@ -191,19 +197,25 @@ const styles = StyleSheet.create({
   modeHard: { backgroundColor: '#1f2340', borderColor: INK },
   modeText: { flexShrink: 1, fontFamily: FONT.button, fontSize: 14, color: INK },
   modeTextHard: { color: '#ffb4b4' },
-  row: { flexDirection: 'row', alignItems: 'center', gap: 12, backgroundColor: '#ffffff', borderRadius: 20, borderWidth: BORDER, borderBottomWidth: LIP, paddingLeft: 12, paddingRight: 10, paddingVertical: 10 },
-  rowSet: { borderColor: BLUE },
-  rowEmpty: { borderColor: '#c5d3ee' },
-  rowBad: { borderColor: '#e5484d', backgroundColor: '#fff1f1' },
-  rowBody: { flex: 1, gap: 3 },
-  chip: { alignSelf: 'flex-start', fontFamily: FONT.button, fontSize: 12, color: BLUE, backgroundColor: '#dbe7ff', borderRadius: 999, paddingHorizontal: 10, paddingVertical: 2, overflow: 'hidden' },
+  route: { flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: '#ffffff', borderRadius: 20, borderWidth: BORDER, borderBottomWidth: LIP, borderColor: BLUE, paddingRight: 6, overflow: 'hidden' },
+  routeRows: { flex: 1 },
+  routeDivider: { height: 1, backgroundColor: '#dbe4f5', marginLeft: 38 },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingLeft: 14, paddingRight: 6, paddingVertical: 9 },
+  rowPressed: { backgroundColor: '#eef4ff' },
+  rowBad: { backgroundColor: '#fff1f1' },
+  dot: { width: 14, height: 14, borderRadius: 7, borderWidth: BORDER, borderColor: INK },
+  rowBody: { flex: 1, gap: 2 },
+  chip: { fontFamily: FONT.button, fontSize: 12, color: '#5b6593' },
   place: { fontFamily: FONT.body, fontSize: 18, color: INK },
   placeholder: { color: '#8a94b3' },
   note: { fontFamily: FONT.body, fontSize: 12, color: '#b45309' },
   noteBad: { color: '#dc2626' },
-  rowButton: { width: 84 },
+  swap: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center', backgroundColor: '#eef4ff', borderWidth: BORDER, borderColor: '#c5d3ee' },
+  swapPressed: { backgroundColor: '#dde7fb' },
+  swapText: { fontFamily: FONT.button, fontSize: 22, color: INK },
+  mapPick: { alignSelf: 'center', paddingVertical: 2, paddingHorizontal: 8 },
+  mapPickText: { fontFamily: FONT.button, fontSize: 14, color: BLUE },
   hint: { fontFamily: FONT.body, color: '#5b6593', fontSize: 13, textAlign: 'center' },
-  warn: { color: '#b45309' },
   error: { fontFamily: FONT.body, color: '#dc2626', textAlign: 'center' },
   seatBox: { gap: 10 },
   seatTitle: { fontFamily: FONT.button, fontSize: 16, color: INK, paddingLeft: 4 },

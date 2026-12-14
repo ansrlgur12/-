@@ -1,90 +1,109 @@
-import { useEffect, useState } from 'react'
-import { ActivityIndicator, Image, Keyboard, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native'
+import { useEffect, useRef, useState } from 'react'
+import { ActivityIndicator, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context'
-import * as Location from 'expo-location'
 import type { LatLng, PlaceResult } from '@jikjwau/shared/types'
+import { project } from '@jikjwau/shared/geo'
 import { reversePlace, searchPlaces } from '../api/place'
 import { playEffect } from '../lib/sound'
+import { currentLatLng } from '../lib/locate'
+import { addRecentPlace, loadRecentPlaces, removeRecentPlace, type RecentPlace } from '../lib/recentPlaces'
 import { useGame, type Spot } from '../store/game'
 import { Icon, type IconName } from './Icon'
+import { PIN_COLOR } from './CenterPin'
 import { formatDistance } from './labels'
+import { DISTANCE_COLOR, distanceLevel } from './placeNotes'
 import { BORDER, FONT, INK, LIP } from './theme'
-import { GameButton } from './GameButton'
-import { ScreenBackdrop } from './ScreenBackdrop'
 
 interface Props {
-  /** 지도 화면 가운데 (현재 위치를 모를 때 출발지 검색 기준) */
+  /** 지도 화면 가운데 (출발지를 아직 안 골랐을 때 검색 기준) */
   near: () => LatLng
   /** 출발지·목적지를 정하면 지도를 그쪽으로 */
   onChosen: (kind: 'start' | 'destination', spot: Spot) => void
 }
 
-/** 단계마다: 팻말 글, 제목 그림(어디서 출발할까요? / 어디로 도착할까요?), 검색창 안내 */
-const COPY = {
-  start: { step: '1/2', heading: require('../../assets/main/soft/place-start.png'), placeholder: '출발할 곳 검색 (예: 홍대입구역)' },
-  destination: { step: '2/2', heading: require('../../assets/main/soft/place-destination.png'), placeholder: '도착할 곳 검색 (예: 남산타워)' },
-}
-/** 제목 그림 비율 (세로/가로) */
-const HEADING_RATIO = 557 / 1080
+/** 글자를 멈추고 이만큼 지나면 검색한다 (검색 버튼 없이 쓰는 대로 결과가 바뀐다) */
+const SEARCH_DELAY_MS = 350
 
 /**
- * 게임 준비: 출발지 → 목적지를 차례로 고르는 전체 화면 창.
- * 검색하거나, (출발지는) 지금 있는 곳, 또는 창을 닫고 지도를 길게 눌러 고른다
+ * 출발지·도착지 검색 창 (카카오 택시의 주소 입력 화면처럼).
+ * 위에 출발·도착 두 칸이 있고 지금 고르는 칸에 바로 글자를 쓴다. 쓰는 대로 결과가 나온다.
+ * 아무것도 안 썼을 때는 지금 위치 · 지도에서 선택 · 최근 장소.
+ * 도착지 결과에는 출발지에서의 거리와 난이도를 붙인다 (멀수록 도착이 매우 어렵다)
  */
 export function PlaceSheet({ near, onChosen }: Props) {
   const sheet = useGame((s) => s.placeSheet)
   const start = useGame((s) => s.start)
   const startChosen = useGame((s) => s.startChosen)
   const destination = useGame((s) => s.destination)
-  const { setPlaceSheet, setStart, setDestination } = useGame()
+  const { setPlaceSheet, setStart, setDestination, setPinMode, swapPlaces } = useGame()
   const [query, setQuery] = useState('')
   const [results, setResults] = useState<PlaceResult[] | null>(null)
   const [source, setSource] = useState<'kakao' | 'osm'>('kakao')
   const [loading, setLoading] = useState(false)
   const [locating, setLocating] = useState(false)
   const [error, setError] = useState<string>()
-  /** 검색창에 쓰는 중이면 위 그림을 접어 자리를 만든다 */
-  const [typing, setTyping] = useState(false)
+  const [recent, setRecent] = useState<RecentPlace[]>([])
+  /** 늦게 도착한 예전 검색 결과를 버리기 위한 번호 */
+  const searchId = useRef(0)
 
-  // 창이 바뀌면(출발지 → 목적지) 검색을 비운다
+  // 칸이 바뀌면(출발 → 도착) 검색을 비우고 최근 장소를 다시 읽는다
   useEffect(() => {
     setQuery('')
     setResults(null)
     setError(undefined)
+    if (sheet) void loadRecentPlaces().then(setRecent)
   }, [sheet])
 
-  const { width } = useWindowDimensions()
-  if (!sheet) return null
-  const copy = COPY[sheet]
-  const headW = Math.min(width - 24, 420)
-  // 검색 중이거나 결과가 있으면 제목 그림을 줄여 목록 자리를 만든다
-  const compact = typing || !!results
-  // 목적지는 출발지 근처부터 (결과의 거리도 출발지에서 잰 것)
-  const searchNear = () => (sheet === 'destination' && startChosen ? start.latLng : near())
+  // 도착지는 출발지 근처부터 (결과의 거리도 출발지에서 잰 것)
+  const nearLatLng = (): LatLng => (sheet === 'destination' && startChosen ? start.latLng : near())
 
-  const search = async () => {
+  // 쓰는 대로 검색 (잠깐 멈추면)
+  useEffect(() => {
     const q = query.trim()
-    if (!q) return
-    Keyboard.dismiss()
-    setLoading(true)
-    setError(undefined)
-    try {
-      const res = await searchPlaces(q, searchNear())
-      setResults(res.places)
-      setSource(res.source)
-    } catch (err) {
-      setError((err as Error).message)
+    const id = ++searchId.current
+    if (!sheet || !q) {
       setResults(null)
-    } finally {
       setLoading(false)
+      return
     }
+    setLoading(true)
+    const timer = setTimeout(() => {
+      searchPlaces(q, nearLatLng())
+        .then((res) => {
+          if (id !== searchId.current) return
+          setResults(res.places)
+          setSource(res.source)
+          setError(undefined)
+        })
+        .catch((err: Error) => {
+          if (id === searchId.current) setError(err.message)
+        })
+        .finally(() => {
+          if (id === searchId.current) setLoading(false)
+        })
+    }, SEARCH_DELAY_MS)
+    return () => clearTimeout(timer)
+    // nearLatLng는 sheet·출발지로 정해진다
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [query, sheet, startChosen, start.latLng])
+
+  if (!sheet) return null
+  const other = sheet === 'start' ? 'destination' : 'start'
+
+  /** 도착지 고르기에서 출발지부터의 직선 거리 */
+  const fromStart = (latLng: LatLng) => {
+    if (sheet !== 'destination' || !startChosen) return null
+    const p = project(latLng, start.latLng)
+    return Math.hypot(p.x, p.y)
   }
 
   const choose = (spot: Spot) => {
     playEffect('tap')
+    void addRecentPlace(spot)
+    setPinMode(null)
     if (sheet === 'start') {
       setStart(spot)
-      // 출발지를 정하면 목적지를 고른다 (이미 있으면 닫는다)
+      // 출발지를 정하면 도착지 칸으로 (이미 있으면 닫는다)
       setPlaceSheet(destination ? null : 'destination')
     } else {
       setDestination(spot)
@@ -97,10 +116,7 @@ export function PlaceSheet({ near, onChosen }: Props) {
     setLocating(true)
     setError(undefined)
     try {
-      const permission = await Location.requestForegroundPermissionsAsync()
-      if (!permission.granted) throw new Error('위치 권한이 없어요. 설정에서 허용하거나 검색으로 골라 주세요')
-      const pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced })
-      const latLng = { lat: pos.coords.latitude, lng: pos.coords.longitude }
+      const latLng = await currentLatLng()
       const found = await reversePlace(latLng).catch(() => null)
       choose({ latLng, name: found ? `${found.name} (지금 위치)` : '지금 위치', address: found?.address })
     } catch (err) {
@@ -110,108 +126,146 @@ export function PlaceSheet({ near, onChosen }: Props) {
     }
   }
 
+  /** 창을 닫고 지도 가운데 핀으로 고른다 */
+  const pickOnMap = () => {
+    playEffect('tap')
+    setPlaceSheet(null)
+    setPinMode(sheet)
+  }
+
   const close = () => {
-    // 출발지 없이 닫으면 메뉴로 (게임을 시작할 수 없으니)
-    if (sheet === 'start' && !startChosen) useGame.getState().setScreen('menu')
+    // 출발지 없이 닫으면 지도 핀으로 출발지 고르기로 돌아간다
+    if (!startChosen) setPinMode('start')
     setPlaceSheet(null)
   }
 
-  const clearSearch = () => {
-    setResults(null)
-    setQuery('')
+  const swap = () => {
+    playEffect('tap')
+    const nextStart = destination
+    swapPlaces()
+    if (nextStart) onChosen('start', nextStart)
   }
 
-  // Modal은 앱의 SafeAreaProvider 밖에 그려져서 안에 따로 둬야 노치·홈 바를 피한다.
-  // 아이폰은 위쪽에 손이 잘 안 닿으므로 위는 제목과 그림만, 누르는 것(고르기·검색·돌아가기)은 아래에
+  const forget = (place: RecentPlace) => {
+    void removeRecentPlace(place).then((list) => setRecent([...list]))
+  }
+
+  const fieldText = (kind: 'start' | 'destination') => {
+    if (kind === 'start') return startChosen ? start.name : null
+    return destination?.name ?? null
+  }
+
+  const canSwap = startChosen && !!destination
+
+  // Modal은 앱의 SafeAreaProvider 밖에 그려져서 안에 따로 둬야 노치·홈 바를 피한다
   return (
     <Modal visible animationType="slide" onRequestClose={close}>
       <SafeAreaProvider>
-        <ScreenBackdrop />
         <SafeAreaView style={styles.root} edges={['top', 'bottom']}>
           <KeyboardAvoidingView style={styles.fill} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-            <View style={styles.head}>
-              <WoodSign text={copy.step} />
-              {/* 제목 그림 (assets/main): 검색 중이면 작게 */}
-              <Image source={copy.heading} style={{ width: headW * (compact ? 0.62 : 1), height: headW * HEADING_RATIO * (compact ? 0.62 : 1) }} resizeMode="contain" />
-              {sheet === 'destination' && startChosen && (
-                <Text style={styles.from} numberOfLines={1}>
-                  {start.name}에서 출발해요
-                </Text>
-              )}
-            </View>
+            <View style={styles.top}>
+              <Pressable style={({ pressed }) => [styles.backButton, pressed && styles.backPressed]} onPress={close} hitSlop={8}>
+                <Text style={styles.backText}>‹</Text>
+              </Pressable>
 
-            {/* 검색창이 맨 위, 그다음 지금 있는 곳, 지도에서 고르기 */}
-            <View style={styles.searchBlock}>
-              <View style={styles.bar}>
-                <Icon name="search" size={28} />
-                <TextInput
-                  style={styles.input}
-                  value={query}
-                  onChangeText={setQuery}
-                  placeholder={copy.placeholder}
-                  placeholderTextColor="#94a3b8"
-                  returnKeyType="search"
-                  onSubmitEditing={search}
-                  onFocus={() => setTyping(true)}
-                  onBlur={() => setTyping(false)}
-                />
-                {loading ? <ActivityIndicator style={styles.spinner} color="#1f9a47" /> : <GameButton label="검색" color="green" size="sm" style={styles.searchButton} onPress={search} />}
+              {/* 출발·도착 두 칸. 지금 고르는 칸에 글자를 쓰고, 다른 칸을 누르면 그 칸으로 */}
+              <View style={styles.fields}>
+                {(['start', 'destination'] as const).map((kind, i) => (
+                  <View key={kind} style={[styles.field, i === 0 && styles.fieldDivider]}>
+                    <View style={[styles.dot, { backgroundColor: PIN_COLOR[kind] }]} />
+                    {kind === sheet ? (
+                      <>
+                        <TextInput
+                          key={sheet}
+                          style={styles.input}
+                          value={query}
+                          onChangeText={setQuery}
+                          autoFocus
+                          placeholder={fieldText(kind) ?? (kind === 'start' ? '출발지 검색' : '어디로 갈까요?')}
+                          placeholderTextColor="#8a94b3"
+                          returnKeyType="search"
+                        />
+                        {query.length > 0 && (
+                          <Pressable onPress={() => setQuery('')} hitSlop={8} style={styles.clear}>
+                            <Text style={styles.clearText}>✕</Text>
+                          </Pressable>
+                        )}
+                      </>
+                    ) : (
+                      <Pressable
+                        style={styles.fieldOther}
+                        disabled={kind === 'destination' && !startChosen}
+                        onPress={() => (playEffect('tap'), setPlaceSheet(kind))}
+                      >
+                        <Text style={[styles.fieldText, !fieldText(kind) && styles.fieldPlaceholder]} numberOfLines={1}>
+                          {fieldText(kind) ?? (kind === 'start' ? '출발지를 골라 주세요' : '어디로 갈까요?')}
+                        </Text>
+                      </Pressable>
+                    )}
+                  </View>
+                ))}
               </View>
-              {results && (
-                <Pressable style={styles.clear} onPress={clearSearch} hitSlop={8}>
-                  <Text style={styles.clearText}>검색 지우기 ✕</Text>
-                </Pressable>
-              )}
+
+              <Pressable style={({ pressed }) => [styles.swap, pressed && styles.backPressed, !canSwap && styles.disabled]} disabled={!canSwap} onPress={swap} hitSlop={6}>
+                <Text style={styles.swapText}>⇅</Text>
+              </Pressable>
             </View>
 
             <ScrollView style={styles.list} contentContainerStyle={styles.listContent} keyboardShouldPersistTaps="handled">
               {error && <Text style={styles.error}>{error}</Text>}
-              {results?.length === 0 && <Text style={styles.message}>검색 결과가 없어요. 다른 이름으로 찾아보세요</Text>}
-              {results?.map((p, i) => (
-                <Pressable
-                  key={`${p.lat},${p.lng},${i}`}
-                  style={({ pressed }) => [styles.card, styles.result, pressed && styles.cardPressed]}
-                  onPress={() => choose({ latLng: { lat: p.lat, lng: p.lng }, name: p.name, address: p.address })}
-                >
-                  <View style={styles.cardBody}>
-                    <View style={styles.resultHead}>
-                      <Text style={styles.cardTitle} numberOfLines={1}>
-                        {p.name}
-                      </Text>
-                      {p.distanceM !== undefined && <Text style={styles.distance}>{formatDistance(p.distanceM)}</Text>}
-                    </View>
-                    <Text style={styles.cardSub} numberOfLines={1}>
-                      {p.address}
-                    </Text>
-                  </View>
-                  <Text style={styles.chevron}>›</Text>
-                </Pressable>
-              ))}
-              {results && source === 'osm' && <Text style={styles.source}>OpenStreetMap 검색 결과 (카카오 키를 설정하면 더 정확해요)</Text>}
 
-              {!results && (
+              {query.trim() ? (
                 <>
-                  {sheet === 'start' && (
-                    <OptionCard icon="pin" title={locating ? '위치를 찾는 중…' : '지금 있는 곳에서 출발'} sub="휴대폰 위치를 사용해요" disabled={locating} onPress={here} />
+                  {loading && !results && <ActivityIndicator style={styles.spinner} color={INK} />}
+                  {results?.length === 0 && !loading && <Text style={styles.message}>검색 결과가 없어요. 다른 이름으로 찾아보세요</Text>}
+                  {results?.map((p, i) => (
+                    <PlaceRow
+                      key={`${p.lat},${p.lng},${i}`}
+                      name={p.name}
+                      address={p.address}
+                      distanceM={fromStart({ lat: p.lat, lng: p.lng }) ?? p.distanceM}
+                      level={sheet === 'destination' && startChosen}
+                      onPress={() => choose({ latLng: { lat: p.lat, lng: p.lng }, name: p.name, address: p.address })}
+                    />
+                  ))}
+                  {results && source === 'osm' && <Text style={styles.source}>OpenStreetMap 검색 결과 (카카오 키를 설정하면 더 정확해요)</Text>}
+                </>
+              ) : (
+                <>
+                  <View style={styles.shortcuts}>
+                    {sheet === 'start' && (
+                      <Shortcut icon="pin" label={locating ? '위치를 찾는 중…' : '지금 위치'} disabled={locating} onPress={here} />
+                    )}
+                    <Shortcut icon="map" label="지도에서 선택" onPress={pickOnMap} />
+                  </View>
+
+                  {recent.length > 0 && <Text style={styles.sectionTitle}>최근 장소</Text>}
+                  {recent.map((p) => (
+                    <PlaceRow
+                      key={`${p.name},${p.latLng.lat},${p.latLng.lng}`}
+                      name={p.name}
+                      address={p.address}
+                      distanceM={fromStart(p.latLng) ?? undefined}
+                      level={sheet === 'destination' && startChosen}
+                      recent
+                      onPress={() => choose({ latLng: p.latLng, name: p.name, address: p.address })}
+                      onForget={() => forget(p)}
+                    />
+                  ))}
+                  {recent.length === 0 && (
+                    <Text style={styles.hint}>
+                      {sheet === 'start' ? '출발할 곳 이름을 쓰면 바로 찾아 드려요' : '도착할 곳 이름을 쓰면 바로 찾아 드려요. 출발지와 가까울수록 도착하기 쉬워요'}
+                    </Text>
                   )}
-                  {sheet === 'destination' && startChosen && (
-                    <OptionCard icon="flag" title="출발지 바꾸기" sub={`지금: ${start.name}`} onPress={() => setPlaceSheet('start')} />
-                  )}
-                  <OptionCard
-                    icon="map"
-                    title="지도에서 직접 고르기"
-                    sub={`지도를 길게 눌러 ${sheet === 'start' ? '출발지' : '도착지'}를 골라요`}
-                    onPress={() => setPlaceSheet(null)}
-                  />
                 </>
               )}
             </ScrollView>
 
-            <View style={styles.bottom}>
-              <Pressable style={({ pressed }) => [styles.back, pressed && styles.backPressed]} onPress={close}>
-                <Text style={styles.backText}>{sheet === 'start' && !startChosen ? '메뉴로 돌아가기' : '닫기'}</Text>
+            {sheet === 'destination' && !startChosen && (
+              <Pressable style={styles.otherHint} onPress={() => setPlaceSheet(other)}>
+                <Text style={styles.otherHintText}>출발지를 먼저 골라 주세요</Text>
               </Pressable>
-            </View>
+            )}
           </KeyboardAvoidingView>
         </SafeAreaView>
       </SafeAreaProvider>
@@ -219,31 +273,55 @@ export function PlaceSheet({ near, onChosen }: Props) {
   )
 }
 
-/** 왼쪽 위 나무 팻말 (단계 1/2, 2/2): 끈 두 줄에 매달린 나무판 */
-function WoodSign({ text }: { text: string }) {
+/** 지금 위치 · 지도에서 선택 같은 바로가기 버튼 */
+function Shortcut({ icon, label, onPress, disabled }: { icon: IconName; label: string; onPress: () => void; disabled?: boolean }) {
   return (
-    <View style={styles.sign}>
-      <View style={[styles.rope, { left: 14 }]} />
-      <View style={[styles.rope, { right: 14 }]} />
-      <View style={styles.signBoard}>
-        <Text style={styles.signText}>{text}</Text>
-      </View>
-    </View>
+    <Pressable style={({ pressed }) => [styles.shortcut, pressed && styles.shortcutPressed, disabled && styles.disabled]} disabled={disabled} onPress={onPress}>
+      <Icon name={icon} size={26} />
+      <Text style={styles.shortcutText}>{label}</Text>
+    </Pressable>
   )
 }
 
-/** 큰 고르기 카드: 왼쪽 그림, 제목과 설명, 오른쪽 › */
-function OptionCard({ icon, title, sub, onPress, disabled }: { icon: IconName; title: string; sub: string; onPress: () => void; disabled?: boolean }) {
+interface RowProps {
+  name: string
+  address?: string
+  distanceM?: number
+  /** 도착지 고르기: 거리에 난이도를 붙이고, 너무 가까운 곳은 막는다 */
+  level: boolean
+  recent?: boolean
+  onPress: () => void
+  onForget?: () => void
+}
+
+/** 검색 결과·최근 장소 한 줄 */
+function PlaceRow({ name, address, distanceM, level, recent, onPress, onForget }: RowProps) {
+  const info = level && distanceM !== undefined ? distanceLevel(distanceM) : null
+  const tooNear = info?.tone === 'bad'
   return (
-    <Pressable style={({ pressed }) => [styles.card, pressed && styles.cardPressed, disabled && styles.disabled]} disabled={disabled} onPress={onPress}>
-      <Icon name={icon} size={56} />
-      <View style={styles.cardBody}>
-        <Text style={styles.cardTitle}>{title}</Text>
-        <Text style={styles.cardSub} numberOfLines={1}>
-          {sub}
+    <Pressable style={({ pressed }) => [styles.row, pressed && styles.rowPressed, tooNear && styles.disabled]} disabled={tooNear} onPress={onPress}>
+      <Icon name={recent ? 'stopwatch' : 'pin'} size={22} />
+      <View style={styles.rowBody}>
+        <Text style={styles.rowName} numberOfLines={1}>
+          {name}
         </Text>
+        {address ? (
+          <Text style={styles.rowAddress} numberOfLines={1}>
+            {address}
+          </Text>
+        ) : null}
       </View>
-      <Text style={styles.chevron}>›</Text>
+      <View style={styles.rowSide}>
+        {distanceM !== undefined && <Text style={styles.rowDistance}>{formatDistance(distanceM)}</Text>}
+        {info && (
+          <Text style={[styles.level, { color: DISTANCE_COLOR[info.tone].fg, backgroundColor: DISTANCE_COLOR[info.tone].bg }]}>{info.label}</Text>
+        )}
+      </View>
+      {onForget && (
+        <Pressable onPress={onForget} hitSlop={10} style={styles.forget}>
+          <Text style={styles.forgetText}>✕</Text>
+        </Pressable>
+      )}
     </Pressable>
   )
 }
@@ -251,62 +329,47 @@ function OptionCard({ icon, title, sub, onPress, disabled }: { icon: IconName; t
 const BLUE = '#2f6fe0'
 
 const styles = StyleSheet.create({
-  root: { flex: 1 },
+  root: { flex: 1, backgroundColor: '#f4f8ff' },
   fill: { flex: 1 },
-  head: { alignItems: 'center', paddingHorizontal: 12, paddingTop: 4 },
-  from: { fontFamily: FONT.button, fontSize: 14, color: INK, backgroundColor: '#ffffff', borderRadius: 999, borderWidth: BORDER, borderColor: INK, paddingHorizontal: 14, paddingVertical: 4, overflow: 'hidden', marginTop: 2 },
-  searchBlock: { paddingHorizontal: 16, paddingTop: 10, gap: 6 },
-  sign: { position: 'absolute', left: 14, top: 4, zIndex: 1, paddingTop: 12 },
-  rope: { position: 'absolute', top: 0, width: BORDER + 1, height: 16, backgroundColor: '#6b4420' },
-  signBoard: { backgroundColor: '#f0b45a', borderRadius: 10, borderWidth: BORDER, borderColor: '#6b4420', borderBottomWidth: LIP, paddingHorizontal: 16, paddingVertical: 4 },
-  signText: { fontFamily: FONT.button, fontSize: 20, color: '#4a2c10' },
-  list: { flex: 1, marginTop: 12 },
-  listContent: { paddingHorizontal: 16, paddingBottom: 12, gap: 12 },
-  card: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 14,
-    backgroundColor: '#fffaf0',
-    borderRadius: 22,
-    borderWidth: BORDER,
-    borderColor: BLUE,
-    borderBottomWidth: LIP,
-    paddingHorizontal: 16,
-    paddingVertical: 14,
-  },
-  cardPressed: { borderBottomWidth: BORDER, marginTop: LIP - BORDER },
-  result: { paddingVertical: 12 },
-  cardBody: { flex: 1, gap: 4 },
-  resultHead: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  cardTitle: { flex: 1, fontFamily: FONT.button, fontSize: 19, color: INK },
-  cardSub: { fontFamily: FONT.body, fontSize: 14, color: '#5b6593' },
-  chevron: { fontFamily: FONT.button, fontSize: 30, color: INK, marginTop: -4 },
-  distance: { fontFamily: FONT.body, color: '#5b6593', fontSize: 14 },
-  message: { fontFamily: FONT.body, padding: 12, color: '#ffffff', fontSize: 16, textAlign: 'center', textShadowColor: INK, textShadowRadius: 4 },
-  error: { fontFamily: FONT.body, padding: 12, color: '#fff', backgroundColor: 'rgba(220,38,38,0.9)', borderRadius: 12, overflow: 'hidden', fontSize: 15, textAlign: 'center' },
-  source: { fontFamily: FONT.body, padding: 8, color: '#ffffff', fontSize: 12, textAlign: 'center' },
-  disabled: { opacity: 0.55 },
-  bottom: { paddingHorizontal: 16, paddingTop: 6, paddingBottom: 6, gap: 12, alignItems: 'center' },
-  clear: { alignSelf: 'flex-end', paddingVertical: 2, paddingHorizontal: 6 },
-  clearText: { fontFamily: FONT.button, fontSize: 15, color: '#ffffff', textShadowColor: INK, textShadowRadius: 4 },
-  bar: {
-    alignSelf: 'stretch',
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    paddingLeft: 14,
-    paddingRight: 6,
-    height: 64,
-    backgroundColor: '#fff',
-    borderRadius: 24,
-    borderWidth: BORDER,
-    borderColor: BLUE,
-    borderBottomWidth: LIP,
-  },
+  top: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 10, paddingTop: 8, paddingBottom: 12, borderBottomWidth: BORDER, borderColor: '#dbe4f5', backgroundColor: '#ffffff' },
+  backButton: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
+  backPressed: { backgroundColor: '#eef2fa' },
+  backText: { fontFamily: FONT.button, fontSize: 34, color: INK, marginTop: -4 },
+  fields: { flex: 1, backgroundColor: '#f4f8ff', borderRadius: 16, borderWidth: BORDER, borderColor: BLUE, overflow: 'hidden' },
+  field: { flexDirection: 'row', alignItems: 'center', gap: 10, height: 50, paddingLeft: 12, paddingRight: 8 },
+  fieldDivider: { borderBottomWidth: 1, borderColor: '#c5d3ee' },
+  dot: { width: 12, height: 12, borderRadius: 6, borderWidth: BORDER, borderColor: INK },
   input: { flex: 1, fontFamily: FONT.body, fontSize: 17, color: INK, height: '100%' },
-  searchButton: { width: 92 },
-  spinner: { width: 92 },
-  back: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', minWidth: 220, height: 52, paddingHorizontal: 24, backgroundColor: '#fff', borderRadius: 26, borderWidth: BORDER, borderColor: INK, borderBottomWidth: LIP },
-  backPressed: { borderBottomWidth: BORDER, marginTop: LIP - BORDER },
-  backText: { fontFamily: FONT.button, fontSize: 18, color: INK },
+  clear: { width: 24, height: 24, borderRadius: 12, backgroundColor: '#c5cbe0', alignItems: 'center', justifyContent: 'center' },
+  clearText: { fontFamily: FONT.button, fontSize: 11, color: '#ffffff' },
+  fieldOther: { flex: 1, height: '100%', justifyContent: 'center' },
+  fieldText: { fontFamily: FONT.body, fontSize: 16, color: INK },
+  fieldPlaceholder: { color: '#8a94b3' },
+  swap: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
+  swapText: { fontFamily: FONT.button, fontSize: 24, color: INK },
+  list: { flex: 1 },
+  listContent: { paddingHorizontal: 14, paddingVertical: 12, gap: 8 },
+  shortcuts: { flexDirection: 'row', gap: 8, marginBottom: 6 },
+  shortcut: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, height: 50, backgroundColor: '#ffffff', borderRadius: 16, borderWidth: BORDER, borderBottomWidth: LIP, borderColor: BLUE },
+  shortcutPressed: { borderBottomWidth: BORDER, marginTop: LIP - BORDER },
+  shortcutText: { fontFamily: FONT.button, fontSize: 16, color: INK },
+  sectionTitle: { fontFamily: FONT.button, fontSize: 14, color: '#5b6593', paddingLeft: 4, marginTop: 4 },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: '#ffffff', borderRadius: 16, borderWidth: 1, borderColor: '#dbe4f5', paddingHorizontal: 12, paddingVertical: 10 },
+  rowPressed: { backgroundColor: '#eef4ff' },
+  rowBody: { flex: 1, gap: 2 },
+  rowName: { fontFamily: FONT.button, fontSize: 16, color: INK },
+  rowAddress: { fontFamily: FONT.body, fontSize: 12, color: '#6b7590' },
+  rowSide: { alignItems: 'flex-end', gap: 3 },
+  rowDistance: { fontFamily: FONT.body, fontSize: 13, color: '#5b6593' },
+  level: { fontFamily: FONT.button, fontSize: 11, borderRadius: 999, paddingHorizontal: 7, paddingVertical: 2, overflow: 'hidden' },
+  forget: { width: 26, height: 26, alignItems: 'center', justifyContent: 'center' },
+  forgetText: { fontFamily: FONT.button, fontSize: 13, color: '#9aa3bd' },
+  spinner: { paddingVertical: 20 },
+  message: { fontFamily: FONT.body, padding: 16, color: '#5b6593', fontSize: 15, textAlign: 'center' },
+  hint: { fontFamily: FONT.body, padding: 16, color: '#5b6593', fontSize: 14, textAlign: 'center' },
+  error: { fontFamily: FONT.body, padding: 12, color: '#fff', backgroundColor: 'rgba(220,38,38,0.9)', borderRadius: 12, overflow: 'hidden', fontSize: 14, textAlign: 'center' },
+  source: { fontFamily: FONT.body, padding: 8, color: '#5b6593', fontSize: 12, textAlign: 'center' },
+  otherHint: { padding: 12, alignItems: 'center' },
+  otherHintText: { fontFamily: FONT.button, fontSize: 14, color: '#b45309' },
+  disabled: { opacity: 0.45 },
 })
