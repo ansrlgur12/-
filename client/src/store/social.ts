@@ -70,15 +70,31 @@ export const useSocial = create<SocialState>((set, get) => ({
   },
 }))
 
+const sameOutfit = (a: Outfit, b: Outfit) => a.hat === b.hat && a.top === b.top && a.bottom === b.bottom && a.acc === b.acc
+const sameOutfits = (a: Record<Seat, Outfit>, b: Record<Seat, Outfit>) => sameOutfit(a.A, b.A) && sameOutfit(a.B, b.B) && sameOutfit(a.C, b.C)
+
+/**
+ * 서버가 2초마다 근처 다른 방 목록을 보낸다. 바뀐 것이 없으면 그대로 둔다
+ * (새 객체로 바꾸면 다른 방 일행을 매번 다시 그린다)
+ */
 function onList(list: GhostView[]) {
   const prev = useSocial.getState().ghosts
   const next: Record<string, GhostState> = {}
+  let changed = list.length !== Object.keys(prev).length
   for (const g of list) {
     const old = prev[g.id]
+    if (!old) {
+      next[g.id] = { ...g, route: null, routeId: 0 }
+      changed = true
+      continue
+    }
     // 걷는 중이면 연출이 끝날 때까지 둔다. 서 있으면 서버 위치로 맞춘다
-    next[g.id] = old ? { ...old, outfits: g.outfits, latLng: old.route ? old.latLng : g.latLng } : { ...g, route: null, routeId: 0 }
+    const latLng = old.route ? old.latLng : g.latLng
+    const same = sameOutfits(old.outfits, g.outfits) && latLng.lat === old.latLng.lat && latLng.lng === old.latLng.lng
+    next[g.id] = same ? old : { ...old, outfits: sameOutfits(old.outfits, g.outfits) ? old.outfits : g.outfits, latLng }
+    if (!same) changed = true
   }
-  useSocial.setState({ ghosts: next })
+  if (changed) useSocial.setState({ ghosts: next })
 }
 
 function onMove({ id, path }: { id: string; path: LatLng[] }) {

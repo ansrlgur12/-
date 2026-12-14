@@ -19,6 +19,8 @@ export function DayNight() {
   const startedAt = useRef(0)
   const night = useRef(0)
   const first = useRef(true)
+  /** 매 프레임 쓰는 목표 하늘 (새로 만들지 않고 고쳐 쓴다) */
+  const sky = useRef(skyAt(GAME_START_HOUR))
 
   // 판이 시작될 때마다 아침부터 (끝난 뒤에도 그 판의 시간은 계속 흐른다)
   useEffect(() => {
@@ -39,7 +41,7 @@ export function DayNight() {
         : status === 'playing' || status === 'ended'
           ? GAME_START_HOUR + ((startedAt.current ? Date.now() - startedAt.current : 0) / 60_000) * GAME_HOURS_PER_MINUTE
           : GAME_START_HOUR
-    const target = skyAt(hour)
+    const target = skyAt(hour, sky.current)
     const k = first.current ? 1 : 1 - Math.exp(-delta * EASE_PER_S)
     first.current = false
 

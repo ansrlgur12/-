@@ -1,11 +1,14 @@
 import { useLayoutEffect, useMemo, useRef } from 'react'
-import { Matrix4, type InstancedMesh } from 'three'
+import { CylinderGeometry, Matrix4, MeshLambertMaterial, type InstancedMesh } from 'three'
 import type { NodeId, Vec2 } from '@jikjwau/shared/types'
 import { GROUND_LIFT_M } from './RoadMesh'
 import { heightAt } from './terrain'
 
 /** 원판 중심 높이. 도로(0.01~0.03)보다 위 */
 const DOT_HEIGHT = 0.15
+// 모든 타일이 같은 모양·재질을 쓴다. 도로(-4)·지나온 길(-6)보다 앞에 그려지게
+const DOT_GEOMETRY = new CylinderGeometry(1.6, 1.6, 0.1, 12)
+const DOT_MATERIAL = new MeshLambertMaterial({ color: '#f59e0b', polygonOffset: true, polygonOffsetFactor: -8, polygonOffsetUnits: -8 })
 
 interface Props {
   positions: Map<NodeId, Vec2>
@@ -38,10 +41,6 @@ export function IntersectionDots({ positions, segments, tileKey }: Props) {
   if (points.length === 0) return null
 
   return (
-    <instancedMesh key={points.length} ref={ref} args={[undefined, undefined, points.length]}>
-      <cylinderGeometry args={[1.6, 1.6, 0.1, 12]} />
-      {/* 도로(-4)·지나온 길(-6)보다 앞에 그려지게 */}
-      <meshLambertMaterial color="#f59e0b" polygonOffset polygonOffsetFactor={-8} polygonOffsetUnits={-8} />
-    </instancedMesh>
+    <instancedMesh key={points.length} ref={ref} args={[DOT_GEOMETRY, DOT_MATERIAL, points.length]} />
   )
 }
