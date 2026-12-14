@@ -3,6 +3,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native'
 import { hapticTap } from '../lib/haptics'
 import type { GameEvent, Hand } from '@jikjwau/shared/types'
 import { RPS_TIMEOUT_MS, SEAT_DIRECTION } from '@jikjwau/shared/config'
+import { useShallow } from 'zustand/react/shallow'
 import { useGame, useMySeat } from '../store/game'
 import { useNow } from './useNow'
 import { useSeatName } from './useSeatName'
@@ -58,8 +59,26 @@ function Stat({ icon, text, label }: { icon: IconName; text: string; label: stri
 
 /** 게임 중 아래쪽 패널: 기록, 지금 무슨 일인지, 내 차례면 큰 가위바위보 버튼. 결과는 지도 위 RoundOverlay가 크게 보여 준다 */
 export function GamePanel() {
-  const { game, room, playerId, status, current, snapshot, deadline, busy, error, rpsCount, distanceM, position, finalElapsedMs, myHand } = useGame()
-  const { choose, returnToSeat, resetGame, restartSolo, leaveRoom } = useGame()
+  // 필요한 값만 골라 읽는다 (가게 전체를 읽으면 상관없는 값이 바뀔 때도 패널을 다시 그린다)
+  const { game, room, playerId, status, current, snapshot, deadline, busy, error, rpsCount, distanceM, position, finalElapsedMs, myHand } = useGame(
+    useShallow((s) => ({
+      game: s.game,
+      room: s.room,
+      playerId: s.playerId,
+      status: s.status,
+      current: s.current,
+      snapshot: s.snapshot,
+      deadline: s.deadline,
+      busy: s.busy,
+      error: s.error,
+      rpsCount: s.rpsCount,
+      distanceM: s.distanceM,
+      position: s.position,
+      finalElapsedMs: s.finalElapsedMs,
+      myHand: s.myHand,
+    })),
+  )
+  const { choose, returnToSeat, resetGame, restartSolo, leaveRoom } = useGame.getState()
   const mine = useMySeat()
   const name = useSeatName()
   const now = useNow(250, status === 'playing')

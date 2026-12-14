@@ -33,8 +33,8 @@ const KEYS: Array<[number, string, number, string, number, string, number]> = [
 const a = new Color()
 const b = new Color()
 
-/** 그 시각(0~24, 넘어가면 돌아온다)의 하늘과 빛 */
-export function skyAt(hour: number): Sky {
+/** 그 시각(0~24, 넘어가면 돌아온다)의 하늘과 빛. out을 주면 그 객체에 써서 돌려준다 (매 프레임 새 색을 만들지 않게) */
+export function skyAt(hour: number, out?: Sky): Sky {
   const h = ((hour % 24) + 24) % 24
   let i = 0
   while (i < KEYS.length - 2 && KEYS[i + 1][0] <= h) i++
@@ -42,14 +42,14 @@ export function skyAt(hour: number): Sky {
   const [h1, sky1, amb1, ambC1, sun1, sunC1, n1] = KEYS[i + 1]
   const t = (h - h0) / (h1 - h0)
   const mix = (x: number, y: number) => x + (y - x) * t
-  return {
-    sky: new Color().lerpColors(a.set(sky0), b.set(sky1), t),
-    ambient: mix(amb0, amb1),
-    ambientColor: new Color().lerpColors(a.set(ambC0), b.set(ambC1), t),
-    sun: mix(sun0, sun1),
-    sunColor: new Color().lerpColors(a.set(sunC0), b.set(sunC1), t),
-    night: mix(n0, n1),
-  }
+  const sky = out ?? { sky: new Color(), ambient: 0, ambientColor: new Color(), sun: 0, sunColor: new Color(), night: 0 }
+  sky.sky.lerpColors(a.set(sky0), b.set(sky1), t)
+  sky.ambient = mix(amb0, amb1)
+  sky.ambientColor.lerpColors(a.set(ambC0), b.set(ambC1), t)
+  sky.sun = mix(sun0, sun1)
+  sky.sunColor.lerpColors(a.set(sunC0), b.set(sunC1), t)
+  sky.night = mix(n0, n1)
+  return sky
 }
 
 /** 지금 한국 시각 (시, 소수) */

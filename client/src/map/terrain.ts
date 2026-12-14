@@ -15,6 +15,9 @@ interface Grid {
 }
 
 const grids = new Map<string, Grid>()
+/** terrainFloor 값. 격자가 바뀌면 다시 센다 (매 프레임 두 번씩 불린다) */
+let floorCache: number | null = null
+
 const DEG = Math.PI / 180
 const EARTH_RADIUS_M = 6_371_008.8
 let origin: LatLng = { lat: 0, lng: 0 }
@@ -36,10 +39,12 @@ export function putTerrain(key: string, n: number, heights: number[]) {
     min = Math.min(min, h[i])
   }
   grids.set(key, { n, h, min })
+  floorCache = null
 }
 
 export function dropTerrain(key: string) {
   grids.delete(key)
+  floorCache = null
   masks.delete(key)
   sandMasks.delete(key)
 }
@@ -93,9 +98,11 @@ export function terrainGrid(key: string) {
 
 /** 받아 둔 땅 중 가장 낮은 곳 (멀리 깔린 바닥판 높이) */
 export function terrainFloor() {
+  if (floorCache !== null) return floorCache
   let min = Infinity
   for (const g of grids.values()) min = Math.min(min, g.min)
-  return Number.isFinite(min) ? min : 0
+  floorCache = Number.isFinite(min) ? min : 0
+  return floorCache
 }
 
 /*
@@ -213,6 +220,7 @@ export function putWater(key: string, water: Array<[number, number[][]]>) {
     }
   }
   grid.min = min
+  floorCache = null
 }
 
 /*
@@ -284,6 +292,7 @@ export function putBeaches(key: string, beaches: Array<[number, number[][]]>) {
   let min = Infinity
   for (let k = 0; k < h.length; k++) min = Math.min(min, h[k])
   grid.min = min
+  floorCache = null
 }
 
 /** 그 지점이 모래사장인지 */

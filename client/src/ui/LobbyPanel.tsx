@@ -1,6 +1,7 @@
 import { Pressable, Share, StyleSheet, Text, View } from 'react-native'
 import type { Seat } from '@jikjwau/shared/types'
 import { SEAT_DIRECTION } from '@jikjwau/shared/config'
+import { useShallow } from 'zustand/react/shallow'
 import { useGame, useMySeat } from '../store/game'
 import { DIRECTION_LABEL, rulesLabel, seatColor, seatTint } from './labels'
 import { BlockBuddy } from './BlockBuddy'
@@ -13,7 +14,8 @@ const SEATS: Seat[] = ['A', 'B', 'C']
 
 /** 대기실: 초대 코드, 자리마다 한 줄(누가 들어왔는지 + 맡은 방향, 빈 자리는 눌러서 옮기기), 나가기·시작 버튼 */
 export function LobbyPanel() {
-  const { room, playerId, busy, error, changeSeat, startGame, leaveRoom } = useGame()
+  const { room, playerId, busy, error } = useGame(useShallow((s) => ({ room: s.room, playerId: s.playerId, busy: s.busy, error: s.error })))
+  const { changeSeat, startGame, leaveRoom } = useGame.getState()
   const mySeat = useMySeat()
   if (!room) return null
 

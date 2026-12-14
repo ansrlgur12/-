@@ -1,5 +1,5 @@
 import { useEffect, useMemo } from 'react'
-import { BufferAttribute, BufferGeometry, Color, ShapeUtils, Vector2 } from 'three'
+import { BufferAttribute, BufferGeometry, Color, MeshLambertMaterial, ShapeUtils, Vector2 } from 'three'
 import type { LatLng } from '@jikjwau/shared/types'
 import { project } from '@jikjwau/shared/geo'
 import { useMapTiles } from '../store/mapTiles'
@@ -325,6 +325,9 @@ function buildBeacons(points: number[]): BufferGeometry | null {
   return out.build()
 }
 
+/** 건물 몸체 재질. 모든 타일이 같이 쓴다 (타일마다 재질을 새로 만들지 않게) */
+const BODY_MATERIAL = new MeshLambertMaterial({ vertexColors: true })
+
 /**
  * 타일 하나의 건물을 합친다 (드로우콜을 줄이려고).
  * 일반 건물·고층 건물 몸체 / 밤 창문 / 항공등 세 덩어리.
@@ -349,11 +352,7 @@ export function BuildingMesh({ buildings, tileKey }: { buildings: Array<[number,
 
   return (
     <>
-      {body && (
-        <mesh geometry={body}>
-          <meshLambertMaterial vertexColors />
-        </mesh>
-      )}
+      {body && <mesh geometry={body} material={BODY_MATERIAL} />}
       {/* 재질은 모든 타일이 같이 쓴다. 낮에는 DayNight가 숨긴다 */}
       {windows && <mesh geometry={windows} material={nightMaterials.window} />}
       {beacons && <mesh geometry={beacons} material={nightMaterials.beacon} />}

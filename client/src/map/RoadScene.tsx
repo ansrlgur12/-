@@ -94,35 +94,14 @@ const TileMeshes = memo(function TileMeshes({ tile, detailed, rig }: { tile: Map
   )
 })
 
-export function RoadScene({ rig, picker, active }: Props) {
+/**
+ * 받은 지도 타일 (땅·도로·물·건물). 타일 목록이 바뀔 때만 다시 그린다.
+ * 게임 상태(일행 위치, 가위바위보 등)가 바뀌어도 여기는 다시 그리지 않는다
+ */
+const MapLayers = memo(function MapLayers({ rig }: { rig: CameraRig }) {
   const tiles = useMapTiles((s) => s.tiles)
   const detail = useMapTiles((s) => s.detail)
-  const status = useGame((s) => s.status)
-  const startChosen = useGame((s) => s.startChosen)
   const origin = useMapTiles((s) => s.origin)
-  const mySeat = useMySeat()
-  const snapshot = useGame((s) => s.snapshot)
-  const game = useGame((s) => s.game)
-  const start = useGame((s) => s.start)
-  const destination = useGame((s) => s.destination)
-  const picked = useGame((s) => s.picked)
-  const position = useGame((s) => s.position)
-  const trail = useGame((s) => s.trail)
-  const current = useGame((s) => s.current)
-  const finishMove = useGame((s) => s.finishMove)
-  const partyPosition = useMemo(() => new Vector3(), [])
-  const players = useGame((s) => s.room?.players)
-  // 사람이 있는 자리는 그 사람 옷, 빈 자리(AI)는 AI 옷
-  const outfits = useMemo(() => {
-    const bySeat = new Map(players?.map((p) => [p.seat, p.outfit]))
-    return { A: bySeat.get('A') ?? AI_OUTFIT, B: bySeat.get('B') ?? AI_OUTFIT, C: bySeat.get('C') ?? AI_OUTFIT } as Record<Seat, Outfit>
-  }, [players])
-  const myKey = useCallback((seat: Seat) => meKey(seat), [])
-
-  // 설정 화면에서는 출발지를 중심으로 본다
-  useEffect(() => {
-    if (status === 'setup' || status === 'lobby') partyPosition.set(0, 0, 0)
-  }, [status, start, partyPosition])
 
   // 먼 타일 땅은 4×4 타일씩 묶는다 (그리는 횟수 줄이기)
   const liteBlocks = useMemo(() => {
@@ -154,6 +133,29 @@ export function RoadScene({ rig, picker, active }: Props) {
     return [...unique]
   }, [tiles])
 
+  return (
+    <>
+      <WaterAreas water={water} origin={origin} />
+      <SandAreas beaches={beaches} origin={origin} />
+      {liteBlocks.map(([block, keys]) => (
+        <TerrainBlock key={block} keys={keys} />
+      ))}
+      {[...tiles.values()].map((tile) => (
+        <TileMeshes key={tile.key} tile={tile} detailed={detail.has(tile.key)} rig={rig} />
+      ))}
+    </>
+  )
+})
+
+/** 출발·도착 깃발과 고른 핀. 핀을 끄는 동안 이것만 다시 그린다 */
+const SetupMarkers = memo(function SetupMarkers({ rig, picker }: { rig: CameraRig; picker: ScenePicker }) {
+  const status = useGame((s) => s.status)
+  const startChosen = useGame((s) => s.startChosen)
+  const game = useGame((s) => s.game)
+  const start = useGame((s) => s.start)
+  const destination = useGame((s) => s.destination)
+  const picked = useGame((s) => s.picked)
+
   // 게임 중에는 서버가 길 위로 옮긴 목적지, 설정 중에는 고른 지점
   const target = useMemo((): Point | null => {
     if (game) return game.destination.point
@@ -167,11 +169,78 @@ export function RoadScene({ rig, picker, active }: Props) {
     return [p.x, p.y]
   }, [picked, start])
 
+  return (
+    <>
+      {pickedPoint && <PickMarker point={pickedPoint} rig={rig} picker={picker} />}
+      {((status === 'setup' && startChosen) || status === 'lobby') && <FlagMarker point={ORIGIN_POINT} color="#16a34a" rig={rig} />}
+      {target && <DestinationMarker point={target} radiusM={game?.destination.radiusM ?? ARRIVAL_RADIUS_M} rig={rig} />}
+    </>
+  )
+})
+
+const ORIGIN_POINT: Point = [0, 0]
+const MemoTrail = memo(Trail)
+const MemoParty = memo(Party)
+const MemoChoiceArrows = memo(ChoiceArrows)
+const MemoGhosts = memo(Ghosts)
+
+/** 게임 중 일행·지나온 길·다른 방 일행·방향 화살표 */
+const PlayLayer = memo(function PlayLayer({ rig, partyPosition }: { rig: CameraRig; partyPosition: Vector3 }) {
+  const status = useGame((s) => s.status)
+  const start = useGame((s) => s.start)
+  const hasGame = useGame((s) => !!s.game)
+  const mySeat = useMySeat()
+  const position = useGame((s) => s.position)
+  const trail = useGame((s) => s.trail)
+  const current = useGame((s) => s.current)
+  const finishMove = useGame((s) => s.finishMove)
+  const rps = useGame((s) => s.snapshot?.rps)
+  const phase = useGame((s) => s.snapshot?.phase)
+  const players = useGame((s) => s.room?.players)
+  // 사람이 있는 자리는 그 사람 옷, 빈 자리(AI)는 AI 옷
+  const outfits = useMemo(() => {
+    const bySeat = new Map(players?.map((p) => [p.seat, p.outfit]))
+    return { A: bySeat.get('A') ?? AI_OUTFIT, B: bySeat.get('B') ?? AI_OUTFIT, C: bySeat.get('C') ?? AI_OUTFIT } as Record<Seat, Outfit>
+  }, [players])
+  const myKey = useCallback((seat: Seat) => meKey(seat), [])
+
+  // 설정 화면에서는 출발지를 중심으로 본다
+  useEffect(() => {
+    if (status === 'setup' || status === 'lobby') partyPosition.set(0, 0, 0)
+  }, [status, start, partyPosition])
+
   const route = current?.type === 'move' ? current.path : null
+  if (!((status === 'playing' || status === 'ended') && hasGame)) return null
+  return (
+    <>
+      <MemoTrail points={trail} />
+      <MemoParty
+        position={position}
+        route={route}
+        onArrive={finishMove}
+        positionOut={partyPosition}
+        mySeat={mySeat}
+        rig={rig}
+        outfits={outfits}
+        emoteKey={myKey}
+      />
+      <MemoGhosts origin={start.latLng} rig={rig} />
+      {rps && phase !== 'ARRIVED' && phase !== 'ENDED' && !current && <MemoChoiceArrows here={position} options={rps.options} />}
+    </>
+  )
+})
+
+/**
+ * 3D 지도 화면. App이 다시 그려져도(핀 끌기, 로딩 화면 등) props가 그대로면 다시 그리지 않는다.
+ * Canvas가 다시 그려지면 그 안의 3D 장면 전체를 다시 맞춰 보느라 무겁기 때문에,
+ * 바뀌는 상태는 그것을 쓰는 작은 컴포넌트(MapLayers, SetupMarkers, PlayLayer)가 각자 읽는다.
+ */
+export const RoadScene = memo(function RoadScene({ rig, picker, active }: Props) {
+  const partyPosition = useMemo(() => new Vector3(), [])
 
   return (
     // 아이폰은 화면 밀도(3배)로 그려서 계단 현상이 거의 안 보인다. 멀티샘플링(4배)은 끈다 (축소했을 때 무거움)
-    <Canvas style={{ flex: 1 }} frameloop={active ? 'always' : 'never'} gl={{ antialias: false }} camera={{ position: [0, 200, 150], fov: CAMERA_FOV_DEG, near: 2, far: 24000 }}>
+    <Canvas style={CANVAS_STYLE} frameloop={active ? 'always' : 'never'} gl={GL_OPTIONS} camera={CAMERA}>
       <DayNight />
       <FarGround />
       <FarSea rig={rig} />
@@ -179,39 +248,18 @@ export function RoadScene({ rig, picker, active }: Props) {
         <SeoulTower />
       </HideWhenFar>
 
-      <WaterAreas water={water} origin={origin} />
-      <SandAreas beaches={beaches} origin={origin} />
-      {liteBlocks.map(([block, keys]) => (
-        <TerrainBlock key={block} keys={keys} />
-      ))}
-      {[...tiles.values()].map((tile) => (
-        <TileMeshes key={tile.key} tile={tile} detailed={detail.has(tile.key)} rig={rig} />
-      ))}
-
-      {pickedPoint && <PickMarker point={pickedPoint} rig={rig} picker={picker} />}
-      {((status === 'setup' && startChosen) || status === 'lobby') && <FlagMarker point={[0, 0]} color="#16a34a" rig={rig} />}
-      {target && <DestinationMarker point={target} radiusM={game?.destination.radiusM ?? ARRIVAL_RADIUS_M} rig={rig} />}
-      {(status === 'playing' || status === 'ended') && game && (
-        <>
-          <Trail points={trail} />
-          <Party
-            position={position}
-            route={route}
-            onArrive={finishMove}
-            positionOut={partyPosition}
-            mySeat={mySeat}
-            rig={rig}
-            outfits={outfits}
-            emoteKey={myKey}
-          />
-          <Ghosts origin={start.latLng} rig={rig} />
-          {snapshot?.rps && snapshot.phase !== 'ARRIVED' && snapshot.phase !== 'ENDED' && !current && <ChoiceArrows here={position} options={snapshot.rps.options} />}
-        </>
-      )}
+      <MapLayers rig={rig} />
+      <SetupMarkers rig={rig} picker={picker} />
+      <PlayLayer rig={rig} partyPosition={partyPosition} />
 
       <TileStreamer rig={rig} />
       <FollowCamera target={partyPosition} rig={rig} />
       <PickerBridge picker={picker} />
     </Canvas>
   )
-}
+})
+
+// Canvas에 넘기는 값은 늘 같은 객체로 (다시 그릴 때 설정을 새로 맞추지 않게)
+const CANVAS_STYLE = { flex: 1 }
+const GL_OPTIONS = { antialias: false }
+const CAMERA = { position: [0, 200, 150] as [number, number, number], fov: CAMERA_FOV_DEG, near: 2, far: 24000 }
