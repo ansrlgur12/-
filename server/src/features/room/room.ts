@@ -22,6 +22,7 @@ import { profiles } from '../profile/profile.store'
 import { ghostEmote, ghostMoved, placeGhost, removeGhost } from '../ghost/ghosts'
 import { SEATS, type Game } from '../game/game'
 import { buildGame, checkDistance } from '../game/game.service'
+import { RoomNotifier, type NotifyTarget } from '../push/room-notifier'
 
 /** 마감 직후 도착한 선택은 받아 준다 (네트워크 지연) */
 const LATE_GRACE_MS = 3000
@@ -36,6 +37,8 @@ interface Player {
   /** 이번 게임에서 직접 낸 가위바위보 수와 마지막으로 낸 때 (AI에게 맡겨 두고 보상 받기 방지) */
   hands: number
   lastHandAt: number
+  /** 앱을 백그라운드로 보냈다 (접속은 남아 있어도 화면을 안 보고 있다). 푸시 알림 대상 */
+  away: boolean
 }
 
 /** 방이 사람들에게 알릴 것. 소켓 계층이 채운다 */
@@ -87,6 +90,8 @@ export class Room {
   private chain: Promise<unknown> = Promise.resolve()
   private readonly out: RoomOutput
   private readonly onEmpty: () => void
+  /** 화면을 안 보고 있는 사람에게 푸시 알림 */
+  private readonly notifier: RoomNotifier
 
   constructor(opts: RoomOptions) {
     checkDistance(opts.start.latLng, opts.destination.latLng)
@@ -98,11 +103,12 @@ export class Room {
     this.out = opts.out
     this.onEmpty = opts.onEmpty
     this.hostId = opts.host.id
+    this.notifier = new RoomNotifier(opts.code)
     this.players.set(opts.host.id, this.newPlayer(opts.host.id, opts.host.nickname, 'B', null))
   }
 
   private newPlayer(id: string, nickname: string, seat: Seat, socketId: string | null): Player {
-    return { id, nickname, seat, socketId, outfit: AI_OUTFIT, hands: 0, lastHandAt: 0 }
+    return { id, nickname, seat, socketId, outfit: AI_OUTFIT, hands: 0, lastHandAt: 0, away: false }
   }
 
   /** 변경을 차례로 실행한다. 실패하면 그 요청에만 에러를 돌려준다 */
@@ -159,6 +165,8 @@ export class Room {
     }
     player.socketId = socketId
     player.nickname = nickname
+    // 들어왔다 = 앱을 보고 있다
+    player.away = false
     // 옷장에서 갈아입었으면 들어올 때 반영된다
     try {
       player.outfit = profiles().outfit(playerId)
@@ -184,11 +192,33 @@ export class Room {
     this.checkEmpty()
   }
 
+  /** 앱이 백그라운드로 갔다(true) / 다시 앞으로 왔다(false). 접속은 그대로라 자리·상태는 바뀌지 않는다 */
+  setAway(playerId: string, away: boolean) {
+    const player = this.players.get(playerId)
+    if (!player) return
+    player.away = away
+    // 내 차례를 기다리는 중에 앱을 내렸으면 바로 알려 준다 (이번 판에 이미 보냈으면 다시 보내지 않는다)
+    const game = this.game
+    if (away && game && this.status === 'playing' && !game.paused && !game.finished) {
+      this.notifier.turn(
+        this.notifyTargets().filter((t) => t.id === playerId),
+        game.waitingFor(),
+        game.deadline,
+      )
+    }
+  }
+
+  /** 푸시 알림 대상: 사람마다 지금 화면을 안 보고 있는지 */
+  private notifyTargets(): NotifyTarget[] {
+    return [...this.players.values()].map((p) => ({ id: p.id, seat: p.seat, away: p.away || !p.socketId }))
+  }
+
   /** 스스로 나갔다(포기). 게임 중이면 그 자리는 AI가 계속 맡는다 */
   async leave(playerId: string) {
     const player = this.players.get(playerId)
     if (!player) return
     this.players.delete(playerId)
+    this.notifier.forget(playerId)
     if (this.hostId === playerId) {
       const next = [...this.players.values()][0]
       if (next) this.hostId = next.id
@@ -230,6 +260,8 @@ export class Room {
     const events = await game.begin()
     this.out.state(this.view())
     this.out.intro(first)
+    // 대기실에서 기다리다 앱을 내려 둔 사람에게
+    this.notifier.started(this.notifyTargets().filter((t) => t.id !== playerId))
     this.afterGameChange(events, true)
   }
 
@@ -293,18 +325,31 @@ export class Room {
     const game = this.game
     if (!game) return
     this.shareGhost(events)
-    if (game.finished && this.status === 'playing') {
+    const justEnded = game.finished && this.status === 'playing'
+    if (justEnded) {
       this.status = 'ended'
       this.clearTimer()
       this.saveRecord(game)
       this.giveRewards(game)
     }
+    this.pushAway(game, events, justEnded)
     if (events.length > 0 || always) this.out.update({ events, snapshot: game.snapshot() })
     if (this.status === 'ended') {
       this.out.state(this.view())
       return
     }
     this.armTimer()
+  }
+
+  /** 화면을 안 보고 있는 사람에게: AI가 자리를 맡음, 게임 끝, 내 차례 */
+  private pushAway(game: Game, events: Array<GameUpdate['events'][number]>, justEnded: boolean) {
+    const targets = this.notifyTargets()
+    const takenOver = new Set<Seat>()
+    for (const e of events) if (e.type === 'rps') for (const seat of e.result.timedOut) takenOver.add(seat)
+    if (takenOver.size > 0) this.notifier.takenOver(targets, [...takenOver])
+    if (justEnded) return this.notifier.ended(targets, game.snapshot().phase === 'ARRIVED')
+    if (game.finished || game.paused) return
+    this.notifier.turn(targets, game.waitingFor(), game.deadline)
   }
 
   /** 근처 다른 방에 우리 일행이 걸어간 길과 지금 위치를 알린다. 끝나면 사라진다 */
