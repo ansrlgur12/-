@@ -20,6 +20,7 @@ import { reversePlace } from '../api/place'
 import { fetchSpotCheck } from '../api/map'
 import { loadRegion } from '../map/region'
 import { loadIdentity, saveIdentity } from '../lib/identity'
+import { currentLatLng } from '../lib/locate'
 import { playEffect } from '../lib/sound'
 import { useMapTiles } from './mapTiles'
 import { useSocial } from './social'
@@ -55,8 +56,10 @@ export interface Spot {
   road?: number | 'checking' | 'none' | 'island' | 'abroad'
 }
 
-/** 출발지·목적지를 고르는 전체 화면 창 */
+/** 출발지·목적지를 고르는 전체 화면 창 (검색) */
 export type PlaceSheet = 'start' | 'destination' | null
+/** 지도 가운데 고정 핀으로 고르는 중인 것 (지도를 움직여 핀 아래 지점을 맞춘다) */
+export type PinMode = 'start' | 'destination' | null
 
 export interface GameInfo {
   destination: GameIntro['destination']
@@ -119,6 +122,16 @@ interface GameState {
   startChosen: boolean
   placeSheet: PlaceSheet
   setPlaceSheet: (sheet: PlaceSheet) => void
+  pinMode: PinMode
+  setPinMode: (mode: PinMode) => void
+  /** 출발지 자동 설정: 휴대폰 위치를 찾는 중 */
+  locating: boolean
+  /** 위치를 못 찾은 이유 (권한 없음 등) */
+  locateError?: string
+  /** 휴대폰 위치로 지도를 옮긴다 (출발지 고르기 핀이 그곳에서 시작한다) */
+  locateStart: () => Promise<void>
+  /** 출발지와 도착지를 맞바꾼다 */
+  swapPlaces: () => void
   /** 지도에서 고른 지점: 핀을 꽂고 근처 대표 장소 이름을 찾아 붙인다 */
   pickPoint: (latLng: LatLng) => void
   setStart: (start: Spot) => void
@@ -146,6 +159,11 @@ let queue: GameEvent[] = []
 let pending: { snapshot: GameSnapshot; receivedAt: number } | null = null
 
 const sameLatLng = (a: LatLng, b: LatLng) => a.lat === b.lat && a.lng === b.lng
+/** 지금 지도 타일의 기준점과 같은 곳인지 */
+const sameOrigin = (latLng: LatLng) => {
+  const origin = useMapTiles.getState().origin
+  return !!origin && sameLatLng(origin, latLng)
+}
 /** 서버 연결을 기다리는 최대 시간 (로딩 화면) */
 const CONNECT_WAIT_MS = 4000
 
@@ -323,6 +341,8 @@ export const useGame = create<GameState>((set, get) => {
     start: DEFAULT_START,
     startChosen: false,
     placeSheet: null,
+    pinMode: null,
+    locating: false,
     destination: null,
     picked: null,
     room: null,
@@ -366,8 +386,35 @@ export const useGame = create<GameState>((set, get) => {
 
     setScreen: (screen) => set({ screen, error: undefined }),
     // 게임 준비: 출발지부터 고르는 창을 띄운다
-    openSetup: (plan) => set({ plan, screen: 'game', status: 'setup', destination: null, picked: null, error: undefined, startChosen: false, placeSheet: 'start' }),
+    // 카카오 택시처럼: 지도가 지금 위치로 가고, 가운데 핀 아래가 출발지. 지도를 움직여 맞추거나 바로 도착지를 검색한다
+    openSetup(plan) {
+      set({ plan, screen: 'game', status: 'setup', destination: null, picked: null, error: undefined, startChosen: false, placeSheet: null, pinMode: 'start' })
+      void get().locateStart()
+    },
     setPlaceSheet: (placeSheet) => set({ placeSheet }),
+    setPinMode: (pinMode) => set({ pinMode }),
+    async locateStart() {
+      if (get().locating) return
+      set({ locating: true, locateError: undefined })
+      try {
+        const latLng = await currentLatLng()
+        const { status, pinMode } = get()
+        // 그 사이 출발지를 다른 방법으로 골랐으면 그대로 둔다
+        if (status !== 'setup' || pinMode !== 'start') return
+        set({ start: { latLng, name: '지금 위치' } })
+        if (!sameOrigin(latLng)) useMapTiles.getState().reset(latLng)
+      } catch (err) {
+        set({ locateError: (err as Error).message })
+      } finally {
+        set({ locating: false })
+      }
+    },
+    swapPlaces() {
+      const { start, startChosen, destination } = get()
+      if (!startChosen || !destination) return
+      get().setStart(destination)
+      get().setDestination(start)
+    },
     setSoloSeat: (seat) => set((s) => (s.plan ? { plan: { ...s.plan, seat } } : {})),
 
     setNickname(nickname) {
@@ -389,13 +436,17 @@ export const useGame = create<GameState>((set, get) => {
         })
     },
     setStart(start) {
-      set({ start: { ...start, road: 'checking' }, startChosen: true, picked: null, error: undefined })
-      useMapTiles.getState().reset(start.latLng)
-      checkRoad('start', start.latLng)
+      // 이미 길을 확인한 곳(가운데 핀으로 고른 곳)은 다시 묻지 않는다
+      const known = typeof start.road === 'number' || start.road === 'none' || start.road === 'island' || start.road === 'abroad'
+      set({ start: { ...start, resolving: false, road: known ? start.road : 'checking' }, startChosen: true, picked: null, error: undefined })
+      // 지도 기준점이 그대로면 타일을 다시 받지 않는다 (지금 위치에서 바로 출발할 때)
+      if (!sameOrigin(start.latLng)) useMapTiles.getState().reset(start.latLng)
+      if (!known) checkRoad('start', start.latLng)
     },
     setDestination(destination) {
-      set({ destination: destination && { ...destination, road: 'checking' }, picked: null, error: undefined })
-      if (destination) checkRoad('destination', destination.latLng)
+      const known = !!destination && (typeof destination.road === 'number' || destination.road === 'none' || destination.road === 'island' || destination.road === 'abroad')
+      set({ destination: destination && { ...destination, resolving: false, road: known ? destination.road : 'checking' }, picked: null, error: undefined })
+      if (destination && !known) checkRoad('destination', destination.latLng)
     },
 
     createRoom: () =>

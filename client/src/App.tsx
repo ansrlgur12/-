@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { StatusBar } from 'expo-status-bar'
 import { Pressable, StyleSheet, Text, View } from 'react-native'
 import { GestureHandlerRootView } from 'react-native-gesture-handler'
@@ -8,17 +8,18 @@ import { project, unproject } from '@jikjwau/shared/geo'
 import { RoadScene } from './map/RoadScene'
 import { CameraGestures } from './map/CameraGestures'
 import { createCameraRig } from './map/cameraRig'
-import { createScenePicker, hitsPin, pickGround } from './map/scenePicker'
-import type { DragHandlers } from './map/CameraGestures'
-import { useGame, type Spot } from './store/game'
+import { createScenePicker, pickGround } from './map/scenePicker'
+import { useGame } from './store/game'
+import { useMapTiles } from './store/mapTiles'
+import { currentLatLng } from './lib/locate'
 import { SetupPanel } from './ui/SetupPanel'
+import { PinPanel } from './ui/PinPanel'
+import { CenterPin } from './ui/CenterPin'
 import { Compass } from './ui/Compass'
 import { MapLoading } from './ui/MapLoading'
 import { GamePanel } from './ui/GamePanel'
 import { LobbyPanel } from './ui/LobbyPanel'
 import { PlaceSheet } from './ui/PlaceSheet'
-import { PickCard } from './ui/PickCard'
-import { PinTooltip } from './ui/PinTooltip'
 import { LoadingScreen } from './ui/LoadingScreen'
 import { MainMenu } from './ui/MainMenu'
 import { RecordsScreen } from './ui/RecordsScreen'
@@ -46,10 +47,11 @@ export default function App() {
   const [booted, setBooted] = useState(false)
   const inGame = booted && screen === 'game'
   const playing = inGame && (status === 'playing' || status === 'ended')
-  const picked = useGame((s) => s.picked)
-  const [draggingPin, setDraggingPin] = useState(false)
-  /** 핀을 잡은 곳과 핀이 꽂힌 곳의 차이 (잡은 채로 옮겨도 핀이 손가락 아래로 튀지 않게) */
-  const grabOffset = useRef({ x: 0, y: 0 })
+  const pinMode = useGame((s) => s.pinMode)
+  const placeSheet = useGame((s) => s.placeSheet)
+  const start = useGame((s) => s.start)
+  const mapOrigin = useMapTiles((s) => s.origin)
+  const setup = inGame && status === 'setup'
 
   // 로딩 화면이 init(저장된 신원, 서버 연결, 하던 방으로 돌아가기)을 마치면 메뉴로
   const onBooted = useCallback(() => {
@@ -85,56 +87,52 @@ export default function App() {
     rig.focus.set(p.x, 0, -p.y)
   }
 
+  /**
+   * 준비 화면에서 길게 누르기: 가운데 핀으로 고르는 중이면 그곳으로 지도를 옮기고,
+   * 아니면 그곳에서 도착지(출발지가 없으면 출발지) 고르기를 시작한다
+   */
   const pickAt = (x: number, y: number) => {
     const p = pickGround(picker, x, y)
     if (!p) return
-    useGame.getState().pickPoint(unproject(p, useGame.getState().start.latLng))
+    const { pinMode, startChosen, setPinMode } = useGame.getState()
+    if (!pinMode) setPinMode(startChosen ? 'destination' : 'start')
+    rig.following = false
+    rig.focus.set(p.x, rig.focus.y, -p.y)
+  }
+
+  /** 가운데 핀의 "지금 위치": 출발지를 아직 안 정했으면 지도 기준점을 지금 위치로, 아니면 지도만 옮긴다 */
+  const locateHere = async () => {
+    const game = useGame.getState()
+    if (!game.startChosen) {
+      // 이미 지금 위치가 기준점이면 그 자리로 돌아오기만
+      rig.following = true
+      return game.locateStart()
+    }
+    try {
+      lookAt(await currentLatLng())
+    } catch (err) {
+      useGame.setState({ locateError: (err as Error).message })
+    }
   }
 
   /** 지도를 새 곳으로 옮겼을 때 주변을 다 그릴 때까지 덮는 로딩 화면 (값은 매번 새로 띄우기 위한 번호) */
   const [mapLoading, setMapLoading] = useState<number | null>(null)
 
-  // 고르는 창에서 정하면 늘 출발지 주변을 보여 준다. 목적지가 멀어도 멀리 축소하지 않는다
-  // (멀리 축소하면 타일이 많아 느리게 조각조각 그려져서). 출발지를 정하면 주변을 다 그릴 때까지 로딩 화면
-  const onPlaceChosen = (kind: 'start' | 'destination') => {
+  // 준비 중에 출발지(지도 기준점)가 바뀌면 그곳을 가운데에 둔다 (지금 위치를 찾았을 때, 출발지를 정하거나 맞바꿨을 때)
+  useEffect(() => {
+    if (status === 'setup') rig.following = true
+  }, [start.latLng, status, rig])
+
+  // 준비 중에 지도 기준점이 바뀌면 주변을 다 그릴 때까지 로딩 화면
+  useEffect(() => {
+    if (useGame.getState().status === 'setup' && mapOrigin) setMapLoading(Date.now())
+  }, [mapOrigin])
+
+  // 검색 창에서 정하면 늘 출발지 주변을 보여 준다. 목적지가 멀어도 멀리 축소하지 않는다
+  // (멀리 축소하면 타일이 많아 느리게 조각조각 그려져서)
+  const onPlaceChosen = () => {
     rig.following = true
     rig.distance = START_VIEW_DISTANCE_M
-    if (kind === 'start') setMapLoading(Date.now())
-  }
-
-  // 핀을 잡고 끌면 손가락 아래 땅으로 핀을 옮긴다
-  const pinDrag: DragHandlers = {
-    start: (x, y) => {
-      const { picked, start } = useGame.getState()
-      if (!picked || !hitsPin(picker, x, y)) return false
-      const ground = pickGround(picker, x, y)
-      if (!ground) return false
-      const pin = project(picked.latLng, start.latLng)
-      grabOffset.current = { x: pin.x - ground.x, y: pin.y - ground.y }
-      setDraggingPin(true)
-      return true
-    },
-    move: (x, y) => {
-      const ground = pickGround(picker, x, y)
-      if (!ground) return
-      const { start, setPicked } = useGame.getState()
-      const p = { x: ground.x + grabOffset.current.x, y: ground.y + grabOffset.current.y }
-      // 끄는 동안에는 위치만 옮기고, 놓으면 이름을 찾는다
-      setPicked({ latLng: unproject(p, start.latLng), name: '근처 장소 이름을 찾는 중…', resolving: true })
-    },
-    end: () => {
-      setDraggingPin(false)
-      const { picked, pickPoint } = useGame.getState()
-      if (picked) pickPoint(picked.latLng)
-    },
-  }
-
-  // 출발지가 바뀌면 지도 좌표의 기준점도 바뀐다. 보고 있던 곳이 그대로 보이게 카메라 중심을 옮긴다
-  const chooseStart = (spot: Spot) => {
-    const viewing = focusLatLng()
-    useGame.getState().setStart(spot)
-    lookAt(viewing)
-    setMapLoading(Date.now())
   }
 
   if (!fontsLoaded) return <View style={styles.fontWait} />
@@ -148,20 +146,11 @@ export default function App() {
             <View style={styles.sceneWrap}>
               {/* 3D 지도는 게임 화면에서만 그린다. 메뉴·기록실·옷장에서는 멈춰 두고 그 화면이 덮는다 */}
               <RoadScene rig={rig} picker={picker} active={inGame} />
-              {inGame && (
-                <CameraGestures rig={rig} onLongPress={status === 'setup' ? pickAt : undefined} drag={status === 'setup' ? pinDrag : undefined} />
-              )}
-              {inGame && status === 'setup' && picked && <PinTooltip picker={picker} hidden={draggingPin} />}
+              {inGame && <CameraGestures rig={rig} onLongPress={status === 'setup' ? pickAt : undefined} />}
+              {/* 카카오 택시처럼 지도 한가운데 고정 핀: 지도를 움직여 핀 아래를 출발지·도착지로 */}
+              {setup && pinMode && !placeSheet && <CenterPin key={pinMode} rig={rig} mode={pinMode} />}
 
-              {inGame && status === 'setup' && <PlaceSheet near={focusLatLng} onChosen={onPlaceChosen} />}
-              {inGame && status === 'setup' && picked && (
-                <PickCard
-                  spot={picked}
-                  onStart={() => chooseStart(picked)}
-                  onDestination={() => useGame.getState().setDestination(picked)}
-                  onClose={() => useGame.getState().setPicked(null)}
-                />
-              )}
+              {setup && <PlaceSheet near={focusLatLng} onChosen={onPlaceChosen} />}
 
               {/* 오른쪽 위 버튼들. 게임 중이면 맨 위에 메뉴 */}
               {inGame && (
@@ -179,14 +168,23 @@ export default function App() {
                   <GameMenu top={10} />
                 </>
               )}
-              {/* 준비·게임 패널은 둥근 모서리만큼 지도 위로 올라오니 그만큼 비켜 둔다. 고르기 카드가 뜨면 그 카드가 덮으니 숨긴다 */}
-              {!(inGame && status === 'setup' && picked) && (
-                <Text style={[styles.attribution, inGame && status !== 'lobby' && styles.attributionRaised]}>© OpenStreetMap contributors</Text>
-              )}
+              {/* 준비·게임 패널은 둥근 모서리만큼 지도 위로 올라오니 그만큼 비켜 둔다 */}
+              <Text style={[styles.attribution, inGame && status !== 'lobby' && styles.attributionRaised]}>© OpenStreetMap contributors</Text>
               {booted && screen === 'menu' && <MainMenu />}
             </View>
 
-            {inGame && (status === 'setup' ? <SetupPanel /> : status === 'lobby' ? <LobbyPanel /> : <GamePanel />)}
+            {inGame &&
+              (status === 'setup' ? (
+                pinMode ? (
+                  <PinPanel mode={pinMode} onLocate={locateHere} />
+                ) : (
+                  <SetupPanel />
+                )
+              ) : status === 'lobby' ? (
+                <LobbyPanel />
+              ) : (
+                <GamePanel />
+              ))}
             {playing && <RoundOverlay />}
             {playing && <ArrivalCelebration rig={rig} />}
             {inGame && mapLoading !== null && <MapLoading key={mapLoading} onDone={() => setMapLoading(null)} />}
