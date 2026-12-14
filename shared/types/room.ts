@@ -69,7 +69,13 @@ export interface ClientToServerEvents {
   'seat:return': (ack: Ack) => void
   /** 게임 중 이모티콘. 같은 방과 근처 다른 방에 보인다 */
   'emote:send': (req: { emote: EmoteId }) => void
+  /** 이 기기의 Expo 푸시 토큰 (접속할 때마다). null이면 알림을 받지 않는다 */
+  'push:register': (req: { playerId: string; token: string | null }) => void
+  /** 앱이 백그라운드로 갔다 / 앞으로 왔다. 화면을 안 보고 있는 동안 내 차례 등을 푸시로 알린다 */
+  'presence': (req: { state: AppPresence }) => void
 }
+
+export type AppPresence = 'active' | 'background'
 
 export interface ServerToClientEvents {
   'room:state': (room: RoomView) => void

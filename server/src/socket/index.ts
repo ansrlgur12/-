@@ -6,9 +6,10 @@ import { HttpError } from '../common/http-error'
 import { EMOTE_COOLDOWN_MS, EMOTES, NORMAL_RPS_LIMITS, NORMAL_TIME_LIMITS_MIN } from '@jikjwau/shared/config'
 import { createRoom, getRoom } from '../features/room/rooms'
 import { setGhostOutput } from '../features/ghost/ghosts'
+import { isExpoPushToken, setPushToken } from '../features/push/push'
 
 type IO = Server<ClientToServerEvents, ServerToClientEvents>
-type ClientSocket = Socket<ClientToServerEvents, ServerToClientEvents, object, { playerId?: string; roomCode?: string; lastEmoteAt?: number }>
+type ClientSocket = Socket<ClientToServerEvents, ServerToClientEvents, object, { playerId?: string; roomCode?: string; lastEmoteAt?: number; away?: boolean }>
 
 const latLng = z.object({ lat: z.number().min(-90).max(90), lng: z.number().min(-180).max(180) })
 const place = z.object({ latLng, name: z.string().trim().min(1).max(80) })
@@ -17,6 +18,8 @@ const nickname = z.string().trim().min(1).max(12)
 const seat = z.enum(['A', 'B', 'C'])
 const hand = z.enum(['rock', 'paper', 'scissors'])
 const emote = z.enum(EMOTES.map((e) => e.id) as [EmoteId, ...EmoteId[]])
+const pushRegister = z.object({ playerId, token: z.string().max(200).refine(isExpoPushToken).nullable() })
+const presence = z.enum(['active', 'background'])
 
 const limit = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('time'), minutes: z.number().refine((n) => NORMAL_TIME_LIMITS_MIN.includes(n)) }),
@@ -86,7 +89,10 @@ export function attachSocket(httpServer: HttpServer, clientOrigin: string) {
       socket.data.playerId = id
       socket.data.roomCode = room.code
       await socket.join(room.code)
-      return room.run(() => room.join(id, name, socket.id))
+      const joined = await room.run(() => room.join(id, name, socket.id))
+      // 앱이 백그라운드에 있는 채로 다시 붙었으면 (presence가 join보다 먼저 왔을 수 있다)
+      if (socket.data.away) room.setAway(id, true)
+      return joined
     }
 
     socket.on('room:create', (req, ack) =>
@@ -150,6 +156,19 @@ export function attachSocket(httpServer: HttpServer, clientOrigin: string) {
       if (!parsed.success || !room || !socket.data.playerId || now - (socket.data.lastEmoteAt ?? 0) < EMOTE_COOLDOWN_MS) return
       socket.data.lastEmoteAt = now
       room.emote(socket.data.playerId, parsed.data)
+    })
+
+    socket.on('push:register', (req) => {
+      const parsed = pushRegister.safeParse(req)
+      if (parsed.success) setPushToken(parsed.data.playerId, parsed.data.token)
+    })
+
+    socket.on('presence', (req) => {
+      const parsed = presence.safeParse(req?.state)
+      if (!parsed.success) return
+      socket.data.away = parsed.data === 'background'
+      const room = socket.data.roomCode ? getRoom(socket.data.roomCode) : undefined
+      if (room && socket.data.playerId) room.setAway(socket.data.playerId, socket.data.away)
     })
 
     socket.on('disconnect', () => {
