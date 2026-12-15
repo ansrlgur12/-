@@ -2,6 +2,7 @@ import { Router } from 'express'
 import { z } from 'zod'
 import type { MyRecordsResponse, WorldRecordResponse } from '@jikjwau/shared/types'
 import { HttpError } from '../../common/http-error'
+import { accounts, SECRET_HEADER, secretOf } from '../auth/account.store'
 import { dayOf, records } from './record.store'
 
 export const recordRouter = Router()
@@ -11,6 +12,7 @@ const mineSchema = z.object({ playerId: z.string().min(8).max(64) })
 /** 내 기록실 */
 recordRouter.get('/mine', (req, res) => {
   const { playerId } = mineSchema.parse(req.query)
+  accounts().verify(playerId, secretOf(req.get(SECRET_HEADER)))
   const body: MyRecordsResponse = { records: records().mine(playerId) }
   res.json(body)
 })
