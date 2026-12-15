@@ -38,6 +38,11 @@ function servePage(route: string, file: string) {
 servePage('/privacy', 'privacy.html')
 servePage('/support', 'support.html')
 
+/** AdMob 광고 판매자 확인 (App Store 마케팅 URL 도메인의 루트에서 찾는다). 요청마다 파일을 읽어서 바꿔도 재시작이 필요 없다 */
+app.get('/app-ads.txt', (_req, res) => {
+  res.type('text/plain').sendFile(path.resolve(import.meta.dirname, '../public/app-ads.txt'))
+})
+
 app.use('/map', mapRouter)
 app.use('/places', placeRouter)
 app.use('/records', recordRouter)

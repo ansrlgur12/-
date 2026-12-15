@@ -106,6 +106,7 @@ sudo certbot --nginx -d jjw.kihyuk.site        # certbot이 없으면: sudo apt 
 curl https://jjw.kihyuk.site/health            # {"ok":true}
 # 개인정보처리방침: https://jjw.kihyuk.site/privacy (App Store에 이 주소를 적는다)
 # 지원 URL: https://jjw.kihyuk.site/support (App Store 지원 URL 칸에 적는다)
+# AdMob app-ads.txt: https://jjw.kihyuk.site/app-ads.txt (App Store 마케팅 URL에 https://jjw.kihyuk.site 를 적어야 구글이 찾는다)
 ```
 
 ## 8. 서버: 전국 땅 높이 미리 만들기 (백그라운드, 오래 걸림)
