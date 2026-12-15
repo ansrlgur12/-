@@ -7,6 +7,7 @@ import { EMOTE_COOLDOWN_MS, EMOTES, NORMAL_RPS_LIMITS, NORMAL_TIME_LIMITS_MIN } 
 import { createRoom, getRoom } from '../features/room/rooms'
 import { setGhostOutput } from '../features/ghost/ghosts'
 import { isExpoPushToken, setPushToken } from '../features/push/push'
+import { accounts, secretOf } from '../features/auth/account.store'
 
 type IO = Server<ClientToServerEvents, ServerToClientEvents>
 type ClientSocket = Socket<ClientToServerEvents, ServerToClientEvents, object, { playerId?: string; roomCode?: string; lastEmoteAt?: number; away?: boolean }>
@@ -63,6 +64,9 @@ export function attachSocket(httpServer: HttpServer, clientOrigin: string) {
   })
 
   io.on('connection', (socket: ClientSocket) => {
+    /** 이 연결이 그 게스트의 주인인지 (비밀키는 연결할 때 handshake.auth로 받는다) */
+    const verifyOwner = (id: string) => accounts().verify(id, secretOf(socket.handshake.auth?.secret))
+
     /** 지금 소켓이 들어가 있는 방 */
     const current = () => {
       const room = socket.data.roomCode ? getRoom(socket.data.roomCode) : undefined
@@ -85,6 +89,7 @@ export function attachSocket(httpServer: HttpServer, clientOrigin: string) {
     const enter = async (code: string, id: string, name: string) => {
       const room = getRoom(code)
       if (!room) throw new HttpError(404, '방을 찾을 수 없어요. 초대 코드를 확인해 주세요')
+      verifyOwner(id)
       if (socket.data.roomCode && socket.data.roomCode !== room.code) await leaveCurrent()
       socket.data.playerId = id
       socket.data.roomCode = room.code
@@ -98,6 +103,7 @@ export function attachSocket(httpServer: HttpServer, clientOrigin: string) {
     socket.on('room:create', (req, ack) =>
       reply(ack, async () => {
         const { playerId: id, nickname: name, start, destination, rules: roomRules, solo } = createSchema.parse(req)
+        verifyOwner(id)
         const room = createRoom({ host: { id, nickname: name }, start, destination, rules: roomRules, solo }, output)
         return enter(room.code, id, name)
       }),
@@ -160,7 +166,13 @@ export function attachSocket(httpServer: HttpServer, clientOrigin: string) {
 
     socket.on('push:register', (req) => {
       const parsed = pushRegister.safeParse(req)
-      if (parsed.success) setPushToken(parsed.data.playerId, parsed.data.token)
+      if (!parsed.success) return
+      try {
+        verifyOwner(parsed.data.playerId)
+      } catch {
+        return
+      }
+      setPushToken(parsed.data.playerId, parsed.data.token)
     })
 
     socket.on('presence', (req) => {

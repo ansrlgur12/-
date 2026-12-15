@@ -1,4 +1,5 @@
 import Constants from 'expo-constants'
+import { loadIdentity } from '../lib/identity'
 
 const DEV_SERVER_PORT = 4000
 
@@ -12,10 +13,14 @@ function resolveBaseUrl(): string {
 
 export const API_BASE_URL = resolveBaseUrl()
 
+/** 서버가 게스트 주인을 확인하는 헤더 (server/src/features/auth/account.store.ts) */
+const SECRET_HEADER = 'x-player-secret'
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const { secret } = await loadIdentity()
   let res: Response
   try {
-    res = await fetch(`${API_BASE_URL}${path}`, init)
+    res = await fetch(`${API_BASE_URL}${path}`, { ...init, headers: { ...(init?.headers as Record<string, string> | undefined), [SECRET_HEADER]: secret } })
   } catch {
     throw new Error(`서버에 연결할 수 없습니다 (${API_BASE_URL})`)
   }
