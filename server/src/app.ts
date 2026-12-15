@@ -24,14 +24,19 @@ app.get('/health', (_req, res) => {
 })
 
 /**
- * 개인정보처리방침 (App Store 심사에 필요). 문의 이메일은 git에 두지 않고 .env의 CONTACT_EMAIL로 채운다
+ * 앱스토어에 적는 정적 페이지: 개인정보처리방침(/privacy)과 지원(/support).
+ * 문의 이메일은 git에 두지 않고 .env의 CONTACT_EMAIL로 채운다
  */
-const PRIVACY_HTML = readFileSync(path.resolve(import.meta.dirname, '../public/privacy.html'), 'utf8')
-app.get('/privacy', (_req, res) => {
-  const contact = process.env.CONTACT_EMAIL ?? ''
-  const escaped = contact.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`)
-  res.type('html').send(PRIVACY_HTML.replace('{{CONTACT_EMAIL}}', escaped ? `<a href="mailto:${escaped}">${escaped}</a>` : '(준비 중)'))
-})
+function servePage(route: string, file: string) {
+  const html = readFileSync(path.resolve(import.meta.dirname, '../public', file), 'utf8')
+  app.get(route, (_req, res) => {
+    const contact = process.env.CONTACT_EMAIL ?? ''
+    const escaped = contact.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`)
+    res.type('html').send(html.replaceAll('{{CONTACT_EMAIL}}', escaped ? `<a href="mailto:${escaped}">${escaped}</a>` : '(준비 중)'))
+  })
+}
+servePage('/privacy', 'privacy.html')
+servePage('/support', 'support.html')
 
 app.use('/map', mapRouter)
 app.use('/places', placeRouter)

@@ -105,6 +105,7 @@ sudo nginx -t && sudo systemctl reload nginx
 sudo certbot --nginx -d jjw.kihyuk.site        # certbot이 없으면: sudo apt install certbot python3-certbot-nginx
 curl https://jjw.kihyuk.site/health            # {"ok":true}
 # 개인정보처리방침: https://jjw.kihyuk.site/privacy (App Store에 이 주소를 적는다)
+# 지원 URL: https://jjw.kihyuk.site/support (App Store 지원 URL 칸에 적는다)
 ```
 
 ## 8. 서버: 전국 땅 높이 미리 만들기 (백그라운드, 오래 걸림)
