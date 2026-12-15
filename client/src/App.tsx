@@ -30,6 +30,7 @@ import { RoundOverlay } from './ui/RoundOverlay'
 import { GameMenu } from './ui/GameMenu'
 import { ArrivalCelebration } from './ui/ArrivalCelebration'
 import { setBgm } from './lib/sound'
+import { bootStep, markBootOk } from './lib/crashReport'
 import { useFonts } from 'expo-font'
 import { FONT_FILES, FONT } from './ui/theme'
 
@@ -55,9 +56,15 @@ export default function App() {
 
   // 로딩 화면이 init(저장된 신원, 서버 연결, 하던 방으로 돌아가기)을 마치면 메뉴로
   const onBooted = useCallback(() => {
+    // 여기까지 왔으면 "켜다가 꺼짐"이 아니다 (lib/crashReport)
+    markBootOk()
     if (useGame.getState().screen === 'loading') useGame.getState().setScreen('menu')
     setBooted(true)
   }, [])
+
+  useEffect(() => {
+    if (fontsLoaded) bootStep('글꼴 준비 완료')
+  }, [fontsLoaded])
 
   // BGM은 메뉴·기록실에서만
   useEffect(() => {

@@ -32,6 +32,7 @@
       ]
     },
     "plugins": [
+      "./plugins/withAndroidReleaseFixes",
       "expo-asset",
       "expo-audio",
       [

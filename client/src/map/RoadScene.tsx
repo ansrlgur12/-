@@ -26,6 +26,7 @@ import { FollowCamera } from './FollowCamera'
 import { PickerBridge } from './PickerBridge'
 import { CAMERA_FOV_DEG, type CameraRig } from './cameraRig'
 import type { ScenePicker } from './scenePicker'
+import { bootStep } from '../lib/crashReport'
 
 interface Props {
   rig: CameraRig
@@ -238,9 +239,14 @@ const PlayLayer = memo(function PlayLayer({ rig, partyPosition }: { rig: CameraR
 export const RoadScene = memo(function RoadScene({ rig, picker, active }: Props) {
   const partyPosition = useMemo(() => new Vector3(), [])
 
+  // 3D(GL)는 기기 쪽 코드라 죽어도 자바스크립트 오류가 안 남는다. 어디서 꺼졌는지 알 수 있게 단계를 남긴다
+  useEffect(() => {
+    bootStep('3D 지도(GL) 만드는 중')
+  }, [])
+
   return (
     // 아이폰은 화면 밀도(3배)로 그려서 계단 현상이 거의 안 보인다. 멀티샘플링(4배)은 끈다 (축소했을 때 무거움)
-    <Canvas style={CANVAS_STYLE} frameloop={active ? 'always' : 'never'} gl={GL_OPTIONS} camera={CAMERA}>
+    <Canvas style={CANVAS_STYLE} frameloop={active ? 'always' : 'never'} gl={GL_OPTIONS} camera={CAMERA} onCreated={onGlCreated}>
       <DayNight />
       <FarGround />
       <FarSea rig={rig} />
@@ -262,4 +268,5 @@ export const RoadScene = memo(function RoadScene({ rig, picker, active }: Props)
 // Canvas에 넘기는 값은 늘 같은 객체로 (다시 그릴 때 설정을 새로 맞추지 않게)
 const CANVAS_STYLE = { flex: 1 }
 const GL_OPTIONS = { antialias: false }
+const onGlCreated = () => bootStep('3D 지도(GL) 준비 완료')
 const CAMERA = { position: [0, 200, 150] as [number, number, number], fov: CAMERA_FOV_DEG, near: 2, far: 24000 }
