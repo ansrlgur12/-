@@ -1,8 +1,10 @@
+import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import type { MissionStat, Outfit, OutfitSlot, ProfileView, RewardResult, RoomRules } from '@jikjwau/shared/types'
+import type { AdRewardRequest, ClearReward, MissionStat, Outfit, OutfitSlot, ProfileView, RewardResult, RoomRules } from '@jikjwau/shared/types'
 import {
+  AD_REWARD,
   ATTENDANCE_REWARDS,
   CLEAR_REWARD,
   DEFAULT_OUTFIT,
@@ -13,9 +15,17 @@ import {
 } from '@jikjwau/shared/config'
 import { HttpError } from '../../common/http-error'
 import { dayBefore, dayOf, weekOf } from '../../common/kst'
+import { adWatchVerified } from './ad-verify'
 
-/** 미션 말고 안에서만 세는 것: 오늘 보상을 받은 일반 모드 판 수 */
-type Stat = MissionStat | 'normalRewards'
+/** 미션 말고 안에서만 세는 것: 오늘 보상을 받은 일반 모드 판 수, 오늘 광고로 2배 받은 판 수 */
+type Stat = MissionStat | 'normalRewards' | 'adDoubles'
+
+interface GameRewardRow {
+  player_id: string
+  coins: number
+  doubled: number
+  created_at: number
+}
 
 interface ProfileRow {
   coins: number
@@ -58,6 +68,13 @@ export class ProfileStore {
         period TEXT NOT NULL,
         mission_id TEXT NOT NULL,
         PRIMARY KEY (player_id, period, mission_id)
+      );
+      CREATE TABLE IF NOT EXISTS profile_game_rewards (
+        reward_id TEXT PRIMARY KEY,
+        player_id TEXT NOT NULL,
+        coins INTEGER NOT NULL,
+        doubled INTEGER NOT NULL,
+        created_at INTEGER NOT NULL
       );
     `)
   }
@@ -191,24 +208,60 @@ export class ProfileStore {
     return this.outfitOf(this.row(playerId))
   }
 
-  /** 끝까지 함께한 판: 미션을 세고 클리어 보상을 준다. 받은 코인을 돌려준다 */
-  finishGame(playerId: string, game: { rules: RoomRules; arrived: boolean }, now = Date.now()): number {
+  /**
+   * 끝까지 함께한 판: 미션을 세고 클리어 보상을 준다. 받은 코인과, 광고로 2배를 받을 때 쓰는 id를 돌려준다.
+   * 도착(승리)이든 제한을 다 씀(패배)이든 주고, 도착하면 더 준다. 혼자·멀티 값은 CLEAR_REWARD에서
+   */
+  finishGame(playerId: string, game: { rules: RoomRules; arrived: boolean; solo: boolean }, now = Date.now()): ClearReward {
     this.addStat(playerId, 'games', 1, now)
     if (game.arrived) this.addStat(playerId, 'arrive', 1, now)
     if (game.arrived && game.rules.mode === 'hardcore') this.addStat(playerId, 'hardcoreArrive', 1, now)
 
-    let gained = 0
+    const table = game.solo ? CLEAR_REWARD.solo : CLEAR_REWARD.multi
+    let coins = 0
     if (game.rules.mode === 'hardcore') {
-      gained = game.arrived ? CLEAR_REWARD.hardcoreArrived : 0
+      coins = game.arrived ? table.hardcoreArrived : 0
     } else {
       const today = `d:${dayOf(now)}`
       if (this.stat(playerId, today, 'normalRewards') < NORMAL_REWARD_DAILY_CAP) {
-        gained = game.arrived ? CLEAR_REWARD.normalArrived : CLEAR_REWARD.normalEnded
+        coins = game.arrived ? table.normalArrived : table.normalEnded
         this.bump(playerId, today, 'normalRewards', 1)
       }
     }
-    if (gained > 0) this.addCoins(playerId, gained)
-    return gained
+    if (coins <= 0) return { coins: 0, rewardId: null }
+    this.addCoins(playerId, coins)
+    const rewardId = randomUUID()
+    this.db
+      .prepare('INSERT INTO profile_game_rewards (reward_id, player_id, coins, doubled, created_at) VALUES (?, ?, ?, 0, ?)')
+      .run(rewardId, playerId, coins, now)
+    return { coins, rewardId }
+  }
+
+  /**
+   * 보상형 광고를 끝까지 봤다: 그 판 보상을 2배로 하거나(double), 미션용 시청 횟수만 센다(watch).
+   * 지금은 앱의 말을 믿는다. AdMob 승인 뒤 서버 측 확인(SSV)을 붙일 자리는 ad-verify.ts
+   */
+  adReward(playerId: string, req: AdRewardRequest, now = Date.now()): RewardResult {
+    if (!adWatchVerified(playerId, req)) throw new HttpError(403, '광고 시청을 확인하지 못했어요')
+    this.row(playerId)
+    const today = `d:${dayOf(now)}`
+    let gained = 0
+    if (req.kind === 'double') {
+      const reward = this.db.prepare('SELECT player_id, coins, doubled, created_at FROM profile_game_rewards WHERE reward_id = ?').get(req.rewardId) as
+        | GameRewardRow
+        | undefined
+      if (!reward || reward.player_id !== playerId) throw new HttpError(404, '받을 수 있는 보상이 없어요')
+      if (reward.doubled) throw new HttpError(409, '이미 2배로 받았어요')
+      if (now - reward.created_at > AD_REWARD.doubleWindowMs) throw new HttpError(409, '2배로 받을 수 있는 시간이 지났어요')
+      if (this.stat(playerId, today, 'adDoubles') >= AD_REWARD.doubleDailyCap) throw new HttpError(409, '오늘은 광고 2배를 다 받았어요')
+      gained = reward.coins * (AD_REWARD.clearMultiplier - 1)
+      this.db.prepare('UPDATE profile_game_rewards SET doubled = 1 WHERE reward_id = ?').run(req.rewardId)
+      this.bump(playerId, today, 'adDoubles', 1)
+      this.addCoins(playerId, gained)
+    }
+    // 미션(광고 보기)은 하루 상한까지만 센다
+    if (this.stat(playerId, today, 'ads') < AD_REWARD.watchDailyCap) this.addStat(playerId, 'ads', 1, now)
+    return { gained, profile: this.view(playerId, now) }
   }
 }
 

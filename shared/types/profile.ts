@@ -39,8 +39,8 @@ export interface ShopItem {
   accent?: string
 }
 
-/** 미션이 세는 것: 게임한 시간(분), 직접 낸 가위바위보, 끝낸 판, 도착, 하드코어 도착, 출석 */
-export type MissionStat = 'minutes' | 'rps' | 'games' | 'arrive' | 'hardcoreArrive' | 'attend'
+/** 미션이 세는 것: 게임한 시간(분), 직접 낸 가위바위보, 끝낸 판, 도착, 하드코어 도착, 출석, 끝까지 본 보상형 광고 */
+export type MissionStat = 'minutes' | 'rps' | 'games' | 'arrive' | 'hardcoreArrive' | 'attend' | 'ads'
 
 export interface MissionDef {
   id: string
@@ -79,3 +79,12 @@ export interface RewardResult {
   gained: number
   profile: ProfileView
 }
+
+/** 한 판을 끝내고 받은 코인. rewardId로 광고를 보고 2배를 받는다 (0코인이면 null) */
+export interface ClearReward {
+  coins: number
+  rewardId: string | null
+}
+
+/** 보상형 광고를 끝까지 본 뒤 받는 것: 그 판 보상 2배, 또는 미션용 시청 횟수 */
+export type AdRewardRequest = { kind: 'double'; rewardId: string } | { kind: 'watch' }

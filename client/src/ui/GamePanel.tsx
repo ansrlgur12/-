@@ -1,10 +1,12 @@
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { Pressable, StyleSheet, Text, View } from 'react-native'
 import { hapticTap } from '../lib/haptics'
-import type { GameEvent, Hand } from '@jikjwau/shared/types'
-import { RPS_TIMEOUT_MS, SEAT_DIRECTION } from '@jikjwau/shared/config'
+import type { ClearReward, GameEvent, Hand } from '@jikjwau/shared/types'
+import { AD_REWARD, RPS_TIMEOUT_MS, SEAT_DIRECTION } from '@jikjwau/shared/config'
 import { useShallow } from 'zustand/react/shallow'
 import { useGame, useMySeat } from '../store/game'
+import { useAdReward } from '../store/adReward'
+import { adsAvailable, afterSoloGame } from '../lib/ads'
 import { useNow } from './useNow'
 import { useSeatName } from './useSeatName'
 import { Icon, type IconName } from './Icon'
@@ -57,6 +59,34 @@ function Stat({ icon, text, label }: { icon: IconName; text: string; label: stri
   )
 }
 
+/** 결과 화면의 받은 코인. 보상형 광고를 끝까지 보면 그 판 보상을 2배로 (판마다 한 번) */
+function ClearRewardRow({ reward }: { reward: ClearReward }) {
+  const extra = useAdReward((s) => (reward.rewardId ? s.doubled[reward.rewardId] : undefined))
+  const watching = useAdReward((s) => s.watching)
+  const canDouble = !!reward.rewardId && extra === undefined && adsAvailable()
+  return (
+    <View style={styles.iconRow}>
+      <Icon name="coin" size={22} />
+      <Text style={styles.reward}>
+        +{reward.coins + (extra ?? 0)} 코인{extra !== undefined ? ' (광고 2배)' : '을 받았어요'}
+      </Text>
+      {canDouble && (
+        <Pressable
+          style={({ pressed }) => [styles.doubleButton, pressed && styles.doublePressed, watching && styles.disabled]}
+          disabled={watching}
+          onPress={() => {
+            hapticTap()
+            useAdReward.getState().doubleClear(reward.rewardId!)
+          }}
+        >
+          <Icon name="gift" size={18} />
+          <Text style={styles.doubleText}>{watching ? '광고 여는 중…' : `광고 보고 ${AD_REWARD.clearMultiplier}배`}</Text>
+        </Pressable>
+      )}
+    </View>
+  )
+}
+
 /** 게임 중 아래쪽 패널: 기록, 지금 무슨 일인지, 내 차례면 큰 가위바위보 버튼. 결과는 지도 위 RoundOverlay가 크게 보여 준다 */
 export function GamePanel() {
   // 필요한 값만 골라 읽는다 (가게 전체를 읽으면 상관없는 값이 바뀔 때도 패널을 다시 그린다)
@@ -79,6 +109,9 @@ export function GamePanel() {
     })),
   )
   const { choose, returnToSeat, resetGame, restartSolo, leaveRoom } = useGame.getState()
+  const myReward = playerId ? room?.rewards[playerId] : undefined
+  const doubledThisGame = useAdReward((s) => !!myReward?.rewardId && s.doubled[myReward.rewardId] !== undefined)
+  const adError = useAdReward((s) => s.error)
   const mine = useMySeat()
   const name = useSeatName()
   const now = useNow(250, status === 'playing')
@@ -107,6 +140,14 @@ export function GamePanel() {
       ? `${formatDuration(Math.max(0, limit.minutes * 60_000 - elapsed))} 남음`
       : `${Math.max(0, limit.count - rpsCount)}회 남음`
   const arrived = snapshot?.phase === 'ARRIVED'
+
+  // 혼자서 플레이가 끝나고 결과 화면을 떠날 때 전면 광고 (그 판에 보상형 광고를 봤으면 건너뜀)
+  const afterSolo = (then: () => void) => () => {
+    if (room?.solo) afterSoloGame(then, { watchedRewarded: doubledThisGame })
+    else then()
+  }
+  const leave = afterSolo(leaveRoom)
+  const again = afterSolo(() => void restartSolo())
 
   const pick = (hand: Hand) => {
     hapticTap()
@@ -137,18 +178,13 @@ export function GamePanel() {
             <Text style={styles.saved}>오늘의 월드레코드에 올랐어요! 기록실에서 확인해 보세요</Text>
           </View>
         )}
-        {playerId && room?.rewards[playerId] ? (
-          <View style={styles.iconRow}>
-            <Icon name="coin" size={22} />
-            <Text style={styles.reward}>+{room.rewards[playerId]} 코인을 받았어요</Text>
-          </View>
-        ) : null}
+        {myReward && myReward.coins > 0 ? <ClearRewardRow reward={myReward} /> : null}
         <View style={styles.endActions}>
           {/* 실패하면 메뉴로 돌아가기만 */}
-          {!arrived && <GameButton label="메뉴로 돌아가기" color="white" size="md" style={styles.endButton} onPress={leaveRoom} />}
-          {arrived && room?.solo && <GameButton label={busy ? '불러오는 중…' : '같은 코스로 다시'} color="yellow" size="sm" disabled={busy} onPress={restartSolo} />}
+          {!arrived && <GameButton label="메뉴로 돌아가기" color="white" size="md" style={styles.endButton} onPress={leave} />}
+          {arrived && room?.solo && <GameButton label={busy ? '불러오는 중…' : '같은 코스로 다시'} color="yellow" size="sm" disabled={busy} onPress={again} />}
           {arrived && !room?.solo && isHost && <GameButton label="대기실로" color="yellow" size="sm" disabled={busy} onPress={resetGame} />}
-          {arrived && <GameButton label={room?.solo ? '메뉴로' : '방 나가기'} color="white" size="sm" onPress={leaveRoom} />}
+          {arrived && <GameButton label={room?.solo ? '메뉴로' : '방 나가기'} color="white" size="sm" onPress={leave} />}
         </View>
       </View>
     )
@@ -252,9 +288,9 @@ export function GamePanel() {
 
       <View style={styles.body}>{body}</View>
 
-      {error && (
+      {(error || (status === 'ended' && adError)) && (
         <Text style={styles.error} numberOfLines={1}>
-          {error}
+          {error ?? adError}
         </Text>
       )}
     </View>
@@ -314,6 +350,9 @@ const styles = StyleSheet.create({
   endLine: { fontFamily: FONT.button, fontSize: 16, color: INK, textAlign: 'center' },
   saved: { fontFamily: FONT.button, color: '#4a78c9', fontSize: 14, textAlign: 'center' },
   reward: { fontFamily: FONT.button, color: '#b7791f', fontSize: 17 },
+  doubleButton: { flexDirection: 'row', alignItems: 'center', gap: 4, height: 34, borderRadius: 14, paddingHorizontal: 10, backgroundColor: '#ffd23f', borderWidth: BORDER, borderColor: '#d98a00', borderBottomWidth: LIP },
+  doublePressed: { borderBottomWidth: BORDER, marginTop: LIP - BORDER },
+  doubleText: { fontFamily: FONT.button, fontSize: 14, color: INK },
   endButton: { width: 220 },
   banner: { flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: '#fef3c7', borderRadius: 12, padding: 12 },
   bannerText: { fontFamily: FONT.body, flex: 1, color: '#92400e', fontSize: 15 },

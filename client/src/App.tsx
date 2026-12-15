@@ -31,6 +31,7 @@ import { GameMenu } from './ui/GameMenu'
 import { ArrivalCelebration } from './ui/ArrivalCelebration'
 import { setBgm } from './lib/sound'
 import { bootStep, markBootOk } from './lib/crashReport'
+import { initAds } from './lib/ads'
 import { useFonts } from 'expo-font'
 import { FONT_FILES, FONT } from './ui/theme'
 
@@ -60,6 +61,8 @@ export default function App() {
     markBootOk()
     if (useGame.getState().screen === 'loading') useGame.getState().setScreen('menu')
     setBooted(true)
+    // 광고: 동의 메시지·iOS 추적 허용 팝업을 거쳐 SDK 시작 (메뉴가 뜬 다음에)
+    void initAds()
   }, [])
 
   useEffect(() => {
