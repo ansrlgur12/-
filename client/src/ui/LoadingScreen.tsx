@@ -5,6 +5,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { hapticImpact } from '../lib/haptics'
 import { useGame } from '../store/game'
 import { loadSounds } from '../lib/sound'
+import { bootStep } from '../lib/crashReport'
 import { Icon } from './Icon'
 import { OutlinedText } from './OutlinedText'
 import { BORDER, FONT, INK, TEXT_STROKE } from './theme'
@@ -77,10 +78,13 @@ export function LoadingScreen({ onDone }: { onDone: (rejoined: boolean) => void 
 
     ;(async () => {
       to(0.2)
+      bootStep('서버 연결 시작')
       const rejoined = await useGame.getState().init()
+      bootStep('서버 연결 끝')
       to(0.65)
       setStep('소리를 준비하는 중…')
       await loadSounds()
+      bootStep('소리 준비 끝')
       to(1, Math.max(350, MIN_SHOW_MS - (Date.now() - started) - 300))
       setStep(rejoined ? '하던 게임으로 돌아가는 중…' : '준비 완료!')
       await new Promise((r) => setTimeout(r, Math.max(350, MIN_SHOW_MS - (Date.now() - started))))
