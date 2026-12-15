@@ -12,7 +12,8 @@
     "production": {
       "autoIncrement": true,
       "env": {
-        "EXPO_PUBLIC_API_URL": "https://jjw.kihyuk.site"
+        "EXPO_PUBLIC_API_URL": "https://jjw.kihyuk.site",
+        "EXPO_PUBLIC_ADS_ENV": "production"
       }
     }
   },
