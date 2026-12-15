@@ -125,7 +125,7 @@ export function SetupPanel() {
           <View style={[styles.pill, styles.modePill, plan.rules.mode === 'hardcore' && styles.modeHard]}>
             <Icon name="gamepad" size={22} />
             <Text style={[styles.modeText, plan.rules.mode === 'hardcore' && styles.modeTextHard]} numberOfLines={1}>
-              {plan.solo ? '혼자' : '멀티'} · {rulesLabel(plan.rules)}
+              {plan.solo ? '혼자' : '방 만들기'} · {rulesLabel(plan.rules)}
             </Text>
           </View>
         )}

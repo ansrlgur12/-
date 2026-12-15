@@ -59,7 +59,7 @@ function ModeSheet({ solo, onClose, onJoinCode }: { solo: boolean; onClose: () =
           <Text style={styles.close}>✕</Text>
         </Pressable>
       </View>
-      {!solo && <Text style={styles.sheetHint}>방을 만들고 친구를 초대해요. 빈 자리는 AI가 맡아요.</Text>}
+      {!solo && <Text style={styles.sheetHint}>규칙을 고르고 방을 만들어요. 출발지·도착지를 정하면 방이 생기고, 친구는 초대 코드로 들어와요. 빈 자리는 AI가 맡아요.</Text>}
 
       <Pressable style={[styles.mode, mode === 'normal' && styles.modeOn]} onPress={() => setMode('normal')}>
         <View style={styles.modeHead}>
@@ -104,8 +104,14 @@ function ModeSheet({ solo, onClose, onJoinCode }: { solo: boolean; onClose: () =
         </Text>
       </Pressable>
 
-      <GameButton label="출발지·목적지 정하기" color="yellow" size="md" onPress={next} />
-      {!solo && <GameButton label="초대 코드로 참가" color="white" size="sm" disabled={busy} onPress={onJoinCode} />}
+      {/* 멀티는 "방 만들기"로 시작한다 (출발지·도착지는 방을 만드는 과정에서 고른다) */}
+      <GameButton label={solo ? '출발지·목적지 정하기' : '방 만들기'} color="yellow" size="md" onPress={next} />
+      {!solo && (
+        <View style={styles.joinBox}>
+          <Text style={styles.joinHint}>친구가 만든 방에 들어가려면</Text>
+          <GameButton label="초대 코드로 방 참가" color="white" size="sm" disabled={busy} onPress={onJoinCode} />
+        </View>
+      )}
     </View>
   )
 }
@@ -307,8 +313,8 @@ export function MainMenu() {
       />
       <InputPopup
         visible={popup === 'code'}
-        title="초대 코드"
-        placeholder="6자리 코드"
+        title="방 참가"
+        placeholder="친구에게 받은 6자리 초대 코드"
         maxLength={6}
         minLength={6}
         uppercase
@@ -352,6 +358,8 @@ const styles = StyleSheet.create({
   sheet: { ...CARD, padding: 16, gap: 12 },
   sheetHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   sheetHint: { fontFamily: FONT.body, color: '#5b6593', fontSize: 14 },
+  joinBox: { gap: 6, marginTop: 4, paddingTop: 12, borderTopWidth: 1, borderTopColor: '#dfe5f7' },
+  joinHint: { fontFamily: FONT.body, color: '#5b6593', fontSize: 13, textAlign: 'center' },
   closeButton: { width: 36, height: 36, borderRadius: 18, backgroundColor: '#eef1fb', borderWidth: BORDER, borderColor: INK, alignItems: 'center', justifyContent: 'center' },
   close: { fontFamily: FONT.body, fontSize: 16, color: INK },
   mode: { borderWidth: BORDER, borderColor: INK, borderRadius: 18, padding: 14, gap: 6, backgroundColor: '#f7f9ff' },

@@ -24,7 +24,9 @@ export function PinPanel({ mode, onLocate }: { mode: 'start' | 'destination'; on
   const insets = useSafeAreaInsets()
   const spot = useCenterPin((s) => s.spot)
   const moving = useCenterPin((s) => s.moving)
-  const { start, startChosen, destination, locating, locateError, setStart, setDestination, setPinMode, setPlaceSheet, setScreen } = useGame()
+  const { start, startChosen, destination, locating, locateError, plan, setStart, setDestination, setPinMode, setPlaceSheet, setScreen } = useGame()
+  /** 멀티는 방을 만드는 중이라고 알려 준다 */
+  const creatingRoom = !!plan && !plan.solo
 
   const settled = !moving && !!spot && !spot.resolving
   const blocked = roadBlocked(spot)
@@ -72,7 +74,10 @@ export function PinPanel({ mode, onLocate }: { mode: 'start' | 'destination'; on
       <View style={[styles.card, blocked && settled && styles.cardBad]}>
         <View style={[styles.dot, { backgroundColor: PIN_COLOR[mode] }]} />
         <View style={styles.cardBody}>
-          <Text style={styles.kind}>{mode === 'start' ? '출발' : '도착'}</Text>
+          <Text style={styles.kind}>
+            {creatingRoom && '방 만들기 · '}
+            {mode === 'start' ? '출발' : '도착'}
+          </Text>
           <Text style={[styles.name, (!settled || locating) && styles.dim]} numberOfLines={1}>
             {title}
           </Text>
