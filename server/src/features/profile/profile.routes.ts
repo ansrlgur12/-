@@ -27,6 +27,17 @@ profileRouter.post('/claim', (req, res) => {
   res.json(profiles().claim(b.playerId, b.missionId))
 })
 
+/** 보상형 광고를 끝까지 봤을 때: 그 판 보상 2배(double) 또는 미션용 시청(watch) */
+profileRouter.post('/ad-reward', (req, res) => {
+  const b = z
+    .object({
+      playerId,
+      request: z.discriminatedUnion('kind', [z.object({ kind: z.literal('double'), rewardId: z.string().uuid() }), z.object({ kind: z.literal('watch') })]),
+    })
+    .parse(req.body)
+  res.json(profiles().adReward(b.playerId, b.request))
+})
+
 profileRouter.post('/buy', (req, res) => {
   const b = z.object({ playerId, itemId }).parse(req.body)
   res.json(profiles().buy(b.playerId, b.itemId))

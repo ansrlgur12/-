@@ -1,4 +1,5 @@
 import type {
+  ClearReward,
   EmoteId,
   GameIntro,
   GameUpdate,
@@ -79,8 +80,8 @@ export class Room {
   hostId: string
   status: RoomView['status'] = 'lobby'
   recordId: string | null = null
-  /** 끝난 게임에서 받은 코인 (playerId → 코인) */
-  private rewards: Record<string, number> = {}
+  /** 끝난 게임에서 받은 코인과 광고 2배용 id (playerId → 보상) */
+  private rewards: Record<string, ClearReward> = {}
 
   private game: Game | null = null
   private intro: (() => GameIntro) | null = null
@@ -371,7 +372,7 @@ export class Room {
     for (const p of this.players.values()) {
       if (p.hands < REWARD_MIN_HANDS) continue
       try {
-        this.rewards[p.id] = profiles().finishGame(p.id, { rules: this.rules, arrived })
+        this.rewards[p.id] = profiles().finishGame(p.id, { rules: this.rules, arrived, solo: this.solo })
       } catch (err) {
         console.error('give reward', err)
       }

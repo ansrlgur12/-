@@ -1,6 +1,6 @@
 import type { Hand, LatLng, Seat } from './game'
 import type { GameIntro, GameUpdate } from './play'
-import type { Outfit } from './profile'
+import type { ClearReward, Outfit } from './profile'
 import type { EmoteId, GhostView } from './social'
 
 /** 검색하거나 지도에서 고른 장소 */
@@ -37,8 +37,8 @@ export interface RoomView {
   solo: boolean
   /** 끝난 게임의 기록 id (기록실에 저장됨) */
   recordId: string | null
-  /** 끝난 게임에서 사람마다 받은 코인 (playerId → 코인) */
-  rewards: Record<string, number>
+  /** 끝난 게임에서 사람마다 받은 코인과 광고 2배용 id (playerId → 보상) */
+  rewards: Record<string, ClearReward>
 }
 
 export type AckResult<T = object> = ({ ok: true } & T) | { ok: false; error: string }

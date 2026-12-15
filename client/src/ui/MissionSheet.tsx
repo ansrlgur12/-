@@ -3,6 +3,8 @@ import { Animated, Easing, Pressable, StyleSheet, Text, View } from 'react-nativ
 import { ATTENDANCE_REWARDS, MISSIONS } from '@jikjwau/shared/config'
 import type { MissionDef } from '@jikjwau/shared/types'
 import { useProfile } from '../store/profile'
+import { useAdReward } from '../store/adReward'
+import { adsAvailable } from '../lib/ads'
 import { playEffect } from '../lib/sound'
 import { Icon, type IconName } from './Icon'
 import { CartoonTitle, OutlinedText } from './OutlinedText'
@@ -91,8 +93,32 @@ function MissionRow({ def }: { def: MissionDef }) {
           {Math.min(progress, def.goal)} / {def.goal}
         </Text>
       </View>
-      <Claim reward={def.reward} done={done} claimed={claimed} busy={busy} onPress={() => (playEffect('win'), useProfile.getState().claim(def.id))} />
+      {def.stat === 'ads' && !done ? (
+        <WatchAd />
+      ) : (
+        <Claim reward={def.reward} done={done} claimed={claimed} busy={busy} onPress={() => (playEffect('win'), useProfile.getState().claim(def.id))} />
+      )}
     </View>
+  )
+}
+
+/** "광고 보기" 미션: 아직 다 안 봤으면 보상 대신 광고 보기 버튼 */
+function WatchAd() {
+  const watching = useAdReward((s) => s.watching)
+  if (!adsAvailable()) {
+    return (
+      <View style={[styles.claim, styles.watchOff]}>
+        <Text style={styles.watchOffText}>앱 빌드에서만</Text>
+      </View>
+    )
+  }
+  return (
+    <Pressable style={({ pressed }) => [styles.claim, styles.watch, pressed && styles.claimPressed]} disabled={watching} onPress={() => useAdReward.getState().watchForMission()}>
+      <Icon name="gift" size={24} />
+      <OutlinedText style={styles.claimText} stroke={TEXT_STROKE} strokeColor="#1d4ed8">
+        {watching ? '…' : '보기'}
+      </OutlinedText>
+    </Pressable>
   )
 }
 
@@ -104,7 +130,9 @@ function Panel({ color, children }: { color: string; children: ReactNode }) {
 export function MissionSheet({ onClose }: { onClose: () => void }) {
   const profile = useProfile((s) => s.profile)
   const busy = useProfile((s) => s.busy)
-  const error = useProfile((s) => s.error)
+  const profileError = useProfile((s) => s.error)
+  const adError = useAdReward((s) => s.error)
+  const error = profileError ?? adError
   const att = profile?.attendance
   // 7일 주기에서 오늘(받았으면 받은 날)의 칸
   const todayIndex = att ? ((att.claimedToday ? att.streak : att.streak + 1) - 1) % ATTENDANCE_REWARDS.length : 0
@@ -177,7 +205,7 @@ export function MissionSheet({ onClose }: { onClose: () => void }) {
           ))}
         </Panel>
 
-        <Text style={styles.note}>게임 시간과 가위바위보는 직접 낸 것만 세요. 판을 끝까지 하면 코인을 받아요 (포기하면 없음).</Text>
+        <Text style={styles.note}>게임 시간과 가위바위보는 직접 낸 것만 세요. 판을 끝까지 하면 코인을 받고, 결과 화면에서 광고를 보면 2배로 받아요 (포기하면 없음).</Text>
       </View>
     </View>
   )
@@ -227,6 +255,9 @@ const styles = StyleSheet.create({
   claim: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4, minWidth: 80, height: 40, borderRadius: 14, backgroundColor: '#ffd23f', borderWidth: BORDER, borderColor: '#d98a00', borderBottomWidth: LIP, paddingHorizontal: 10 },
   claimPressed: { borderBottomWidth: BORDER, marginTop: LIP - BORDER },
   claimed: { backgroundColor: '#46c24f', borderColor: '#2d8a35' },
+  watch: { backgroundColor: '#60a5fa', borderColor: '#1d4ed8' },
+  watchOff: { backgroundColor: '#e2e8f0', borderColor: '#cbd5e1' },
+  watchOffText: { fontFamily: FONT.body, fontSize: 12, color: '#64748b' },
   claimText: { fontFamily: FONT.button, fontSize: 19, lineHeight: 24, color: '#fff' },
   note: { fontFamily: FONT.body, fontSize: 12, color: '#5b6593', lineHeight: 17, textAlign: 'center', marginTop: 2 },
 })

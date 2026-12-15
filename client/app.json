@@ -57,6 +57,20 @@
           "imageWidth": 300,
           "resizeMode": "contain"
         }
+      ],
+      [
+        "react-native-google-mobile-ads",
+        {
+          "androidAppId": "ca-app-pub-3940256099942544~3347511713",
+          "iosAppId": "ca-app-pub-3940256099942544~1458002511",
+          "delayAppMeasurementInit": true
+        }
+      ],
+      [
+        "expo-tracking-transparency",
+        {
+          "userTrackingPermission": "맞춤 광고를 보여 주려고 이 기기의 광고 식별자를 사용해요. 허용하지 않아도 광고 보상은 똑같이 받아요."
+        }
       ]
     ],
     "extra": {

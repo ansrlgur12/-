@@ -1,4 +1,4 @@
-import type { Outfit, ProfileView, RewardResult } from '@jikjwau/shared/types'
+import type { AdRewardRequest, Outfit, ProfileView, RewardResult } from '@jikjwau/shared/types'
 import { getJson, postJson } from './http'
 
 export function fetchProfile(playerId: string) {
@@ -19,4 +19,9 @@ export function buyItem(playerId: string, itemId: string) {
 
 export function equipOutfit(playerId: string, outfit: Outfit) {
   return postJson<ProfileView>('/profile/equip', { playerId, outfit })
+}
+
+/** 보상형 광고를 끝까지 본 뒤: 그 판 보상 2배 또는 미션용 시청 */
+export function adReward(playerId: string, request: AdRewardRequest) {
+  return postJson<RewardResult>('/profile/ad-reward', { playerId, request })
 }
