@@ -28,6 +28,7 @@ import { EmoteBar } from './ui/EmoteBar'
 import { EmoteBubbles } from './ui/EmoteBubbles'
 import { RoundOverlay } from './ui/RoundOverlay'
 import { GameMenu } from './ui/GameMenu'
+import { RouteBadge } from './ui/RouteBadge'
 import { ArrivalCelebration } from './ui/ArrivalCelebration'
 import { setBgm } from './lib/sound'
 import { bootStep, markBootOk } from './lib/crashReport'
@@ -173,6 +174,8 @@ export default function App() {
               )}
               {playing && (
                 <>
+                  {/* 왼쪽 위: 이번 판의 출발지·도착지 (중간에 들어와도 보이게) */}
+                  <RouteBadge top={10} />
                   <EmoteBubbles picker={picker} />
                   <EmoteBar top={160} />
                   <GameMenu top={10} />
