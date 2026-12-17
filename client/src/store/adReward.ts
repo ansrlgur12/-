@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import type { AdRewardRequest } from '@jikjwau/shared/types'
 import { adReward } from '../api/profile'
-import { watchRewarded } from '../lib/ads'
+import { watchRewarded, type RewardedResult } from '../lib/ads'
 import { useGame } from './game'
 import { useProfile } from './profile'
 
@@ -21,15 +21,33 @@ interface AdRewardState {
   watchForMission: () => Promise<boolean>
 }
 
+/** 보상형 광고가 실패한 까닭별 문구. 끝까지 안 본 것과 광고가 안 온 것을 나눠 보여 준다 */
+function rewardedErrorText(result: Exclude<RewardedResult, { status: 'earned' }>): string {
+  switch (result.status) {
+    case 'closed':
+      return '광고를 끝까지 봐야 코인을 받을 수 있어요'
+    case 'not-ready':
+      return '광고를 준비하지 못했어요. 잠시 뒤에 다시 해 주세요'
+    case 'timeout':
+      return '광고가 늦게 와요. 잠시 뒤에 다시 해 주세요'
+    case 'load-failed':
+      if (result.reason === 'no-fill' || result.reason === 'mediation-no-fill') return '지금 보여 줄 광고가 없어요. 잠시 뒤에 다시 해 주세요'
+      if (result.reason === 'network-error') return '인터넷 연결을 확인하고 다시 해 주세요'
+      return `광고를 불러오지 못했어요 (${result.reason})`
+    case 'show-failed':
+      return `광고를 띄우지 못했어요 (${result.reason})`
+  }
+}
+
 export const useAdReward = create<AdRewardState>((set, get) => {
   const run = async (request: AdRewardRequest): Promise<number | null> => {
     const playerId = useGame.getState().playerId
     if (!playerId || get().watching) return null
     set({ watching: true, error: undefined })
     try {
-      const earned = await watchRewarded({ userId: playerId, customData: JSON.stringify(request) })
-      if (!earned) {
-        set({ error: '광고를 끝까지 보지 않았거나 불러오지 못했어요' })
+      const result = await watchRewarded({ userId: playerId, customData: JSON.stringify(request) })
+      if (result.status !== 'earned') {
+        set({ error: rewardedErrorText(result) })
         return null
       }
       const res = await adReward(playerId, request)

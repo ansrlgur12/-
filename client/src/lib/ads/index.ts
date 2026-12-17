@@ -71,7 +71,8 @@ let ready: Promise<boolean> | null = null
 
 /** 동의 → 추적 허용 → SDK 시작. 앱이 메뉴에 들어오면 한 번 부른다. 광고를 쓸 수 있으면 true */
 export function initAds(): Promise<boolean> {
-  ready ??= (async () => {
+  if (ready) return ready
+  const attempt = (async () => {
     const M = load()
     if (!M) return false
     let consentFailed = false
@@ -97,41 +98,88 @@ export function initAds(): Promise<boolean> {
       return false
     }
   })()
-  return ready
+  ready = attempt
+  // 실패는 기억하지 않는다: 다음에 광고 버튼을 누르면 다시 시작해 본다
+  void attempt.then((ok) => {
+    if (!ok && ready === attempt) ready = null
+  })
+  return attempt
 }
 
 /**
- * 보상형 광고를 불러와 바로 보여 준다. 끝까지 봐서 보상을 받을 수 있으면 true, 중간에 닫았거나 실패하면 false.
+ * 보상형 광고 결과.
+ * - earned: 끝까지 봐서 보상을 받을 수 있다
+ * - closed: 광고는 떴지만 끝까지 보기 전에 닫았다
+ * - not-ready: 동의·SDK 시작이 안 돼서 광고를 요청하지 못했다
+ * - timeout: 정해진 시간 안에 광고가 오지 않았다
+ * - load-failed: 광고를 불러오지 못했다 (reason: no-fill = 보여 줄 광고 없음, network-error 등)
+ * - show-failed: 불러온 광고를 띄우지 못했다
+ */
+export type RewardedResult =
+  | { status: 'earned' }
+  | { status: 'closed' }
+  | { status: 'not-ready' }
+  | { status: 'timeout' }
+  | { status: 'load-failed' | 'show-failed'; reason: string }
+
+/** 광고 오류에서 짧은 이유를 꺼낸다 (react-native-google-mobile-ads: reason = 'no-fill', code = 'googleMobileAds/no-fill') */
+function errorReason(err: unknown): string {
+  const e = err as { reason?: string; code?: string } | undefined
+  if (e?.reason) return e.reason
+  if (e?.code) return e.code.replace(/^googleMobileAds\//, '').replace(/^error-code-/, '')
+  return 'unknown'
+}
+
+/** 광고를 닫은 뒤 보상 알림이 늦게 오는 경우를 기다리는 시간 */
+const REWARD_GRACE_MS = 800
+
+/**
+ * 보상형 광고를 불러와 바로 보여 준다. 끝까지 봐서 보상을 받을 수 있으면 { status: 'earned' }.
+ * 실패하면 왜 실패했는지 돌려준다 (화면에 다른 문구를 보이려고).
  * ssv는 AdMob이 서버로 보내는 확인(SSV)에 실린다: userId = playerId, customData = 무엇을 위한 시청인지
  */
-export async function watchRewarded(ssv: { userId: string; customData: string }): Promise<boolean> {
-  if (!(await initAds())) return false
+export async function watchRewarded(ssv: { userId: string; customData: string }): Promise<RewardedResult> {
+  if (!(await initAds())) return { status: 'not-ready' }
   const M = load()!
-  const ad = M.RewardedAd.createForAdRequest(adUnitId('rewarded'), { serverSideVerificationOptions: ssv })
-  return new Promise<boolean>((resolve) => {
+  const unitId = adUnitId('rewarded')
+  const ad = M.RewardedAd.createForAdRequest(unitId, { serverSideVerificationOptions: ssv })
+  return new Promise<RewardedResult>((resolve) => {
     let earned = false
+    let shown = false
     let done = false
-    const finish = (value: boolean) => {
+    let grace: ReturnType<typeof setTimeout> | undefined
+    const finish = (result: RewardedResult) => {
       if (done) return
       done = true
       clearTimeout(timer)
+      clearTimeout(grace)
+      if (result.status !== 'earned') console.warn('보상형 광고 실패', unitId, result)
       try {
         ad.destroy()
       } catch {
         // 이미 정리됨
       }
-      resolve(value)
+      resolve(result)
     }
-    const timer = setTimeout(() => finish(false), LOAD_TIMEOUT_MS)
+    const timer = setTimeout(() => finish({ status: 'timeout' }), LOAD_TIMEOUT_MS)
     ad.addAdEventListener(M.RewardedAdEventType.LOADED, () => {
       clearTimeout(timer)
-      ad.show().catch(() => finish(false))
+      shown = true
+      ad.show().catch((err: unknown) => finish({ status: 'show-failed', reason: errorReason(err) }))
     })
     ad.addAdEventListener(M.RewardedAdEventType.EARNED_REWARD, () => {
       earned = true
+      // 닫힌 뒤에 보상 알림이 왔으면 바로 끝낸다
+      if (grace) finish({ status: 'earned' })
     })
-    ad.addAdEventListener(M.AdEventType.CLOSED, () => finish(earned))
-    ad.addAdEventListener(M.AdEventType.ERROR, () => finish(false))
+    ad.addAdEventListener(M.AdEventType.CLOSED, () => {
+      if (earned) return finish({ status: 'earned' })
+      // 기기에 따라 닫힘이 보상보다 먼저 올 수 있어 잠깐 기다린다
+      grace = setTimeout(() => finish(earned ? { status: 'earned' } : { status: 'closed' }), REWARD_GRACE_MS)
+    })
+    ad.addAdEventListener(M.AdEventType.ERROR, (err: unknown) =>
+      finish({ status: shown ? 'show-failed' : 'load-failed', reason: errorReason(err) }),
+    )
     ad.load()
   })
 }
